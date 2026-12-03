@@ -17,6 +17,8 @@ use anyhow::Result;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Text previews are for deciding, not for reading a 2GB log end to end: this
 /// is all of it that is ever read from disk.
@@ -43,6 +45,21 @@ pub enum Preview {
     Unavailable,
 }
 
+/// Says a preview is no longer wanted. Shared with the work producing it, which
+/// stops at the next chance it gets.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    fn requested(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
 /// Formats GPUI decodes natively. Handing it the path lets it own the decode
 /// and the GPU upload; anything outside this list goes through Quick Look.
 /// HEIC is the notable absentee — the `image` crate has no HEIC decoder, but
@@ -56,7 +73,7 @@ fn decodes_natively(extension: &str) -> bool {
 
 /// Work out how to preview a file. Runs off the main thread: Quick Look and
 /// the filesystem both block, and neither should cost a dropped frame.
-pub fn load(file: &FileItem) -> Preview {
+pub fn load(file: &FileItem, cancel: &Cancel) -> Preview {
     if file.kind == FileKind::Image && decodes_natively(&file.extension) {
         return Preview::ImagePath;
     }
@@ -68,7 +85,7 @@ pub fn load(file: &FileItem) -> Preview {
         };
     }
 
-    match thumbnail_png(&file.path, THUMBNAIL_MAX_EDGE) {
+    match thumbnail_png(&file.path, THUMBNAIL_MAX_EDGE, cancel) {
         Ok(bytes) => Preview::Rendered(bytes),
         Err(error) => {
             eprintln!("No Quick Look preview for {}: {error}", file.path.display());
@@ -93,6 +110,32 @@ fn read_text(path: &Path) -> Result<(String, bool)> {
     // Lossy rather than a hard error: a log file with one stray byte in it is
     // still worth showing.
     Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+}
+
+/// The longest piece a text is cut into. A file that is one enormous line, as
+/// minified JSON is, still has to be laid out a part at a time.
+const MAX_PIECE_BYTES: usize = 4 * 1024;
+
+/// Cut a text into lines, and any line too long to lay out at once into several,
+/// at a space when there is one.
+pub fn pieces(body: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    for mut line in body.lines() {
+        while line.len() > MAX_PIECE_BYTES {
+            let mut cut = MAX_PIECE_BYTES;
+            while !line.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            if let Some(space) = line[..cut].rfind(' ').filter(|at| *at > cut / 2) {
+                cut = space + 1;
+            }
+            let (head, rest) = line.split_at(cut);
+            pieces.push(head);
+            line = rest;
+        }
+        pieces.push(line);
+    }
+    pieces
 }
 
 /// How much of the slice to keep so that the cut doesn't fall inside a
@@ -120,44 +163,58 @@ fn whole_characters(bytes: &[u8]) -> usize {
 pub use macos::thumbnail_png;
 
 #[cfg(not(target_os = "macos"))]
-pub fn thumbnail_png(_path: &Path, _max_edge: f64) -> Result<Vec<u8>> {
+pub fn thumbnail_png(_path: &Path, _max_edge: f64, _cancel: &Cancel) -> Result<Vec<u8>> {
     anyhow::bail!("Quick Look thumbnails are macOS-only")
 }
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use anyhow::{anyhow, Result};
+    use super::Cancel;
+    use anyhow::{anyhow, bail, Result};
     use block2::RcBlock;
+    use objc2::rc::autoreleasepool;
     use objc2::AllocAnyThread;
     use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
-    use objc2_foundation::{NSDictionary, NSError, NSSize, NSString, NSURL};
+    use objc2_foundation::{NSDictionary, NSError, NSSize, NSURL};
     use objc2_quick_look_thumbnailing::{
         QLThumbnailGenerationRequest, QLThumbnailGenerationRequestRepresentationTypes,
         QLThumbnailGenerator, QLThumbnailRepresentation,
     };
     use std::path::Path;
-    use std::sync::mpsc;
-    use std::time::Duration;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::{Duration, Instant};
 
     /// A file that takes longer than this to render isn't worth waiting on —
     /// the viewer falls back to an icon and you can still decide from the name
     /// and size. Without a bound, one pathological file would hang the queue.
     const TIMEOUT: Duration = Duration::from_secs(5);
 
+    /// How often to look up from waiting to see whether it still matters.
+    const POLL: Duration = Duration::from_millis(50);
+
     /// Ask macOS for a rendered preview of any file it knows how to draw:
     /// PDF, Word, Excel, PowerPoint, RTF, HEIC, video poster frames, and more.
-    pub fn thumbnail_png(path: &Path, max_edge: f64) -> Result<Vec<u8>> {
+    ///
+    /// Blocks until there is an answer, the time is up, or nobody wants it any
+    /// more. In the last two cases the request is withdrawn, so leafing through
+    /// a folder quickly doesn't leave a queue of renders behind.
+    pub fn thumbnail_png(path: &Path, max_edge: f64, cancel: &Cancel) -> Result<Vec<u8>> {
+        if cancel.requested() {
+            bail!("no longer wanted");
+        }
+        autoreleasepool(|_| render(path, max_edge, cancel))
+    }
+
+    fn render(path: &Path, max_edge: f64, cancel: &Cancel) -> Result<Vec<u8>> {
         let (sender, receiver) = mpsc::channel::<Result<Vec<u8>, String>>();
+
+        let url = NSURL::from_file_path(path)
+            .ok_or_else(|| anyhow!("the path cannot be used as a URL"))?;
 
         // SAFETY: every pointer below is either freshly created here or handed
         // to us by the framework inside its own completion handler, and each
         // is used only for the duration of the call it belongs to.
-        unsafe {
-            let url = NSURL::fileURLWithPath(&NSString::from_str(
-                path.to_str()
-                    .ok_or_else(|| anyhow!("path is not valid UTF-8"))?,
-            ));
-
+        let request = unsafe {
             let request =
                 QLThumbnailGenerationRequest::initWithFileAtURL_size_scale_representationTypes(
                     QLThumbnailGenerationRequest::alloc(),
@@ -187,12 +244,23 @@ mod macos {
 
             QLThumbnailGenerator::sharedGenerator()
                 .generateBestRepresentationForRequest_completionHandler(&request, &handler);
-        }
+            request
+        };
 
-        receiver
-            .recv_timeout(TIMEOUT)
-            .map_err(|_| anyhow!("Quick Look timed out after {TIMEOUT:?}"))?
-            .map_err(|message| anyhow!(message))
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let reason = match receiver.recv_timeout(POLL) {
+                Ok(answer) => return answer.map_err(|message| anyhow!(message)),
+                Err(RecvTimeoutError::Timeout) if cancel.requested() => "no longer wanted",
+                Err(RecvTimeoutError::Timeout) if Instant::now() < deadline => continue,
+                Err(RecvTimeoutError::Timeout) => "Quick Look took too long",
+                Err(RecvTimeoutError::Disconnected) => "Quick Look gave up without an answer",
+            };
+            // SAFETY: the request is ours and still alive; withdrawing one that
+            // has just finished does nothing.
+            unsafe { QLThumbnailGenerator::sharedGenerator().cancelRequest(&request) };
+            bail!(reason);
+        }
     }
 
     /// Re-encode the thumbnail's CGImage as PNG so it can be handed to GPUI as
@@ -252,7 +320,10 @@ mod tests {
         let path = scratch("png").join("pixel.png");
         fs::write(&path, TINY_PNG).unwrap();
 
-        assert!(matches!(load(&item(path)), Preview::ImagePath));
+        assert!(matches!(
+            load(&item(path), &Cancel::default()),
+            Preview::ImagePath
+        ));
     }
 
     #[test]
@@ -268,7 +339,7 @@ mod tests {
         let path = scratch("text").join("notes.md");
         fs::write(&path, b"# Title\n\nbody\n").unwrap();
 
-        match load(&item(path)) {
+        match load(&item(path), &Cancel::default()) {
             Preview::Text { body, truncated } => {
                 assert!(body.contains("# Title"));
                 assert!(!truncated);
@@ -282,7 +353,7 @@ mod tests {
         let path = scratch("big-text").join("huge.log").to_path_buf();
         fs::write(&path, "x".repeat(MAX_TEXT_BYTES * 2)).unwrap();
 
-        match load(&item(path)) {
+        match load(&item(path), &Cancel::default()) {
             Preview::Text { body, truncated } => {
                 assert!(truncated);
                 assert_eq!(body.len(), MAX_TEXT_BYTES);
@@ -332,7 +403,10 @@ mod tests {
     fn a_file_that_is_gone_degrades_instead_of_failing() {
         let missing = scratch("missing").join("nothing.txt");
 
-        assert!(matches!(load(&item(missing)), Preview::Unavailable));
+        assert!(matches!(
+            load(&item(missing), &Cancel::default()),
+            Preview::Unavailable
+        ));
     }
 
     #[cfg(target_os = "macos")]
@@ -343,7 +417,8 @@ mod tests {
         let path = scratch("quicklook").join("pixel.png");
         fs::write(&path, TINY_PNG).unwrap();
 
-        let bytes = thumbnail_png(&path, 256.0).expect("Quick Look should render a PNG");
+        let bytes = thumbnail_png(&path, 256.0, &Cancel::default())
+            .expect("Quick Look should render a PNG");
 
         assert!(!bytes.is_empty());
         assert_eq!(
@@ -358,6 +433,31 @@ mod tests {
     fn quick_look_reports_a_failure_rather_than_hanging() {
         let path = scratch("quicklook-missing").join("nothing.pdf");
 
-        assert!(thumbnail_png(&path, 256.0).is_err());
+        assert!(thumbnail_png(&path, 256.0, &Cancel::default()).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_preview_nobody_wants_any_more_is_not_waited_for() {
+        let path = scratch("quicklook-cancel").join("pixel.png");
+        fs::write(&path, TINY_PNG).unwrap();
+        let cancel = Cancel::default();
+        cancel.cancel();
+
+        let started = std::time::Instant::now();
+        assert!(thumbnail_png(&path, 256.0, &cancel).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn pieces_put_back_together_are_the_text() {
+        assert_eq!(pieces("a\n\nb\r\nc"), vec!["a", "", "b", "c"]);
+        assert!(pieces("").is_empty());
+
+        let long = "word ".repeat(4000) + &"\u{e9}".repeat(10_000);
+        let cut = pieces(&long);
+        assert!(cut.len() > 5);
+        assert!(cut.iter().all(|piece| piece.len() <= MAX_PIECE_BYTES));
+        assert_eq!(cut.concat(), long);
     }
 }

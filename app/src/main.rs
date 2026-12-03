@@ -6,6 +6,7 @@
 mod app;
 mod core;
 mod platform;
+mod previews;
 mod ui;
 
 use gpui_kit::component::{Root, Theme};

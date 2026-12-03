@@ -14,16 +14,19 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::app::{
-    ChooseFolder, Keep, PreviewState, QuickToss, StartOver, ToggleDetails, ToggleSettings, Toss,
-    Undo, KEY_CONTEXT,
+    ChooseFolder, Keep, QuickToss, StartOver, ToggleDetails, ToggleSettings, Toss, Undo,
+    KEY_CONTEXT,
 };
 use crate::core::files::{format_size, FileKind};
 use crate::core::session::Decision;
 use crate::core::state::{Banner, Event, Screen, Tone};
 use crate::platform::update::UpdateStatus;
+use crate::previews::Content;
 
 impl Render for QuickToss {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.previews.release(window, cx);
+
         div()
             .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
@@ -185,60 +188,62 @@ impl QuickToss {
         let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
 
-        let body = match &self.preview {
-            PreviewState::Loading => div()
+        let path = self.current_file().map(|file| file.path.clone());
+        let content = path.as_deref().and_then(|path| self.previews.get(path));
+
+        let body = match content {
+            None => div()
                 .text_sm()
                 .text_color(muted)
                 .child("Loading preview\u{2026}")
                 .into_any_element(),
 
-            PreviewState::ImagePath(path) => img(path.clone())
+            Some(Content::Picture(image)) => img(image.clone())
+                // An id of its own per file: it is what lets a GIF play, and
+                // what makes the next one start at its first frame.
+                .id(SharedString::from(format!("picture-{:?}", image.id)))
                 .max_w_full()
                 .max_h_full()
                 .rounded_lg()
                 .into_any_element(),
 
-            PreviewState::Rendered(image) => img(image.clone())
-                .max_w_full()
-                .max_h_full()
-                .rounded_lg()
-                .into_any_element(),
-
-            PreviewState::Text { body, truncated } => v_flex()
-                .size_full()
-                .max_w(px(900.))
-                .rounded_lg()
-                .border_1()
-                .border_color(border)
-                .bg(cx.theme().popover)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .id("text-preview")
+            Some(Content::Text(page)) => {
+                let pieces = page.pieces.clone();
+                v_flex()
+                    .size_full()
+                    .max_w(px(900.))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(border)
+                    .bg(cx.theme().popover)
+                    .overflow_hidden()
+                    .child(
+                        list(page.list.clone(), move |index, _, _| {
+                            div().min_h(px(20.)).child(pieces[index].clone()).into_any_element()
+                        })
                         .flex_1()
-                        .overflow_y_scroll()
                         .p_5()
-                        .font_family("ui-monospace")
-                        .text_sm()
-                        .child(body.clone()),
-                )
-                .when(*truncated, |this| {
-                    this.child(
-                        div()
-                            .border_t_1()
-                            .border_color(border)
-                            .px_5()
-                            .py_2()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(
-                                "Showing the first 256 KB \u{2014} press O to open the whole file.",
-                            ),
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_sm(),
                     )
-                })
-                .into_any_element(),
+                    .when(page.truncated, |this| {
+                        this.child(
+                            div()
+                                .border_t_1()
+                                .border_color(border)
+                                .px_5()
+                                .py_2()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(
+                                    "Showing the first 256 KB \u{2014} press O to open the whole file.",
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            }
 
-            PreviewState::Unavailable => self.render_no_preview(cx).into_any_element(),
+            Some(Content::Unavailable) => self.render_no_preview(cx).into_any_element(),
         };
 
         div()

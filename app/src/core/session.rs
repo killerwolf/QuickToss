@@ -56,6 +56,26 @@ impl Session {
         self.files.get(self.current_index)
     }
 
+    /// The files worth having a preview ready for: the one in front, then the
+    /// next, then the previous. Not a previous one that was tossed: it isn't
+    /// there any more, and undoing must not show it as if it were.
+    pub fn nearby(&self) -> Vec<FileItem> {
+        let at = self.current_index;
+        let previous = at
+            .checked_sub(1)
+            .and_then(|index| self.files.get(index))
+            .filter(|file| self.tossed.iter().all(|tossed| tossed.path != file.path));
+
+        if self.files.is_empty() || at > self.files.len() {
+            return vec![];
+        }
+        [self.files.get(at), self.files.get(at + 1), previous]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
     /// A fresh, never-started session isn't "complete" just because
     /// `current_index` (0) already meets `files.len()` (0).
     pub fn is_complete(&self) -> bool {
@@ -316,5 +336,40 @@ mod tests {
         keep(&mut session);
         keep(&mut session);
         assert_eq!(session.progress(), 1.0);
+    }
+
+    fn nearby(session: &Session) -> Vec<String> {
+        session.nearby().into_iter().map(|f| f.name).collect()
+    }
+
+    #[test]
+    fn only_the_current_file_and_its_neighbours_are_nearby() {
+        let mut session = started(&["a.txt", "b.txt", "c.txt", "d.txt"]);
+        assert_eq!(nearby(&session), ["a.txt", "b.txt"]);
+        keep(&mut session);
+        assert_eq!(nearby(&session), ["b.txt", "c.txt", "a.txt"]);
+        keep(&mut session);
+        keep(&mut session);
+        assert_eq!(nearby(&session), ["d.txt", "c.txt"]);
+        keep(&mut session);
+        assert_eq!(nearby(&session), ["d.txt"]);
+        assert!(nearby(&Session::default()).is_empty());
+    }
+
+    #[test]
+    fn a_tossed_file_is_not_kept_ready_even_after_undo() {
+        let mut session = started(&["a.txt", "b.txt"]);
+        session.record(Decision::Toss, 0, file("a.txt"), None);
+        assert_eq!(nearby(&session), ["b.txt"]);
+    }
+
+    #[test]
+    fn two_hundred_files_never_hold_more_than_three() {
+        let names: Vec<String> = (0..200).map(|n| format!("{n}.jpg")).collect();
+        let mut session = started(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        while !session.is_complete() {
+            assert!(session.nearby().len() <= 3);
+            keep(&mut session);
+        }
     }
 }

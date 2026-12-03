@@ -14,10 +14,10 @@ use crate::core::files::{self, FileItem};
 use crate::core::session::Decision;
 use crate::core::settings;
 use crate::core::state::{Effect, Event, State};
-use crate::platform::preview::{self, Preview};
 use crate::platform::sound::Sounds;
 use crate::platform::trash::{SystemTrash, Trash};
 use crate::platform::update::{self, UpdateStatus};
+use crate::previews::Previews;
 
 actions!(
     quicktoss,
@@ -44,20 +44,6 @@ const FLASH: Duration = Duration::from_millis(200);
 /// How long a message stays along the bottom of the window.
 const BANNER: Duration = Duration::from_secs(4);
 
-/// The preview for the file currently on screen.
-pub enum PreviewState {
-    Loading,
-    /// Hand the path to GPUI's image element and let it decode.
-    ImagePath(PathBuf),
-    /// Rendered by Quick Look and decoded from PNG bytes.
-    Rendered(Arc<Image>),
-    Text {
-        body: SharedString,
-        truncated: bool,
-    },
-    Unavailable,
-}
-
 pub struct QuickToss {
     pub state: State,
     pub settings_path: Option<PathBuf>,
@@ -65,10 +51,7 @@ pub struct QuickToss {
     pub trash: Arc<dyn Trash>,
     pub focus_handle: FocusHandle,
 
-    /// Which file the preview belongs to, so a result arriving late for a file
-    /// you've already moved past is discarded instead of shown.
-    pub preview_for: Option<PathBuf>,
-    pub preview: PreviewState,
+    pub previews: Previews,
 
     pub update: Option<UpdateStatus>,
 }
@@ -87,8 +70,7 @@ impl QuickToss {
             sounds: Sounds::load(),
             trash: Arc::new(SystemTrash),
             focus_handle: cx.focus_handle(),
-            preview_for: None,
-            preview: PreviewState::Loading,
+            previews: Previews::default(),
             update: None,
         };
 
@@ -140,7 +122,7 @@ impl QuickToss {
                 })
                 .detach();
             }
-            Effect::ShowCurrent => self.load_preview(cx),
+            Effect::ShowCurrent => self.hold_previews(cx),
             Effect::AskToConfirm { ticket, file_name } => {
                 // A native alert rather than an in-app modal: this is the one
                 // irreversible-feeling action in the app, and the system dialog
@@ -277,53 +259,11 @@ impl QuickToss {
         self.handle(Event::OpenExternally, Some(w), cx);
     }
 
-    // ---- previews ---------------------------------------------------------
-
-    /// Kick off a preview for whatever file is now in front. Everything here
-    /// happens off the main thread — Quick Look and the filesystem both block,
-    /// and neither is worth a dropped frame.
-    pub fn load_preview(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.state.session.current().cloned() else {
-            self.preview_for = None;
-            self.preview = PreviewState::Unavailable;
-            return;
-        };
-
-        if self.preview_for.as_deref() == Some(file.path.as_path()) {
-            return;
-        }
-
-        self.preview_for = Some(file.path.clone());
-        self.preview = PreviewState::Loading;
-        cx.notify();
-
-        let path = file.path.clone();
-        cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_spawn(async move { preview::load(&file) })
-                .await;
-
-            this.update(cx, |this, cx| {
-                // A slow preview for a file you've already moved past is stale.
-                if this.preview_for.as_deref() != Some(path.as_path()) {
-                    return;
-                }
-
-                this.preview = match loaded {
-                    Preview::ImagePath => PreviewState::ImagePath(path),
-                    Preview::Rendered(bytes) => {
-                        PreviewState::Rendered(Arc::new(Image::from_bytes(ImageFormat::Png, bytes)))
-                    }
-                    Preview::Text { body, truncated } => PreviewState::Text {
-                        body: body.into(),
-                        truncated,
-                    },
-                    Preview::Unavailable => PreviewState::Unavailable,
-                };
-                cx.notify();
-            })
-        })
-        .detach();
+    /// Keep previews for the file in front and its neighbours, and no others.
+    fn hold_previews(&mut self, cx: &mut Context<Self>) {
+        let nearby = self.state.session.nearby();
+        self.previews
+            .hold(nearby, |this: &mut Self| &mut this.previews, cx);
     }
 
     // ---- odds and ends ----------------------------------------------------
