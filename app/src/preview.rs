@@ -12,7 +12,7 @@
 //! reached for this too, but only for PPTX and only by shelling out to
 //! `qlmanage` into a temp directory; here we call the framework directly.
 
-use crate::files::{is_text_extension, FileItem, FileKind};
+use crate::core::files::{is_text_extension, FileItem, FileKind};
 use anyhow::Result;
 use std::path::Path;
 
@@ -210,12 +210,12 @@ mod tests {
     }
 
     fn item(path: PathBuf) -> FileItem {
-        let extension = crate::files::extension_of(&path);
+        let extension = crate::core::files::extension_of(&path);
         FileItem {
             name: path.file_name().unwrap().to_string_lossy().into_owned(),
             size: fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
             modified: SystemTime::UNIX_EPOCH,
-            kind: crate::files::file_kind(&extension),
+            kind: crate::core::files::file_kind(&extension),
             extension,
             path,
         }

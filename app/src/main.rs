@@ -4,10 +4,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod files;
+mod core;
 mod preview;
-mod session;
-mod settings;
 mod sound;
 mod ui;
 mod update;

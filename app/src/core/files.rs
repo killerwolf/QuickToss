@@ -160,9 +160,18 @@ pub fn format_size(bytes: u64) -> String {
         return "0 B".to_string();
     }
 
-    let exponent = ((bytes as f64).log(1024.0).floor() as usize).min(SIZE_UNITS.len() - 1);
-    let value = bytes as f64 / 1024f64.powi(exponent as i32);
-    let rounded = (value * 100.0).round() / 100.0;
+    let round_at = |exponent: usize| {
+        let value = bytes as f64 / 1024f64.powi(exponent as i32);
+        (value * 100.0).round() / 100.0
+    };
+    let last = SIZE_UNITS.len() - 1;
+    let mut exponent = ((bytes as f64).log(1024.0).floor() as usize).min(last);
+    // Rounding can land on the next unit: one byte short of a megabyte reads
+    // "1 MB", not "1024 KB".
+    if round_at(exponent) >= 1024.0 && exponent < last {
+        exponent += 1;
+    }
+    let rounded = round_at(exponent);
 
     // Trailing zeros read as noise on a line that is already dense, so "1.5 MB"
     // rather than "1.50 MB" and "2 KB" rather than "2.00 KB".
@@ -226,6 +235,7 @@ mod tests {
         assert_eq!(format_size(1024), "1 KB");
         assert_eq!(format_size(1536), "1.5 KB");
         assert_eq!(format_size(5 * 1024 * 1024), "5 MB");
+        assert_eq!(format_size(1024 * 1024 - 1), "1 MB");
     }
 
     #[test]

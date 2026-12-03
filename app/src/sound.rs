@@ -5,7 +5,7 @@
 //! startup and handed to `NSSound` — which means no audio-engine dependency,
 //! and no per-action allocation.
 
-use crate::session::Decision;
+use crate::core::session::Decision;
 
 const SAMPLE_RATE: f32 = 44_100.0;
 

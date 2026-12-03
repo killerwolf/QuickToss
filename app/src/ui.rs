@@ -14,11 +14,12 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use crate::app::{
-    Banner, ChooseFolder, Keep, PreviewState, QuickToss, Screen, StartOver, ToggleDetails,
-    ToggleSettings, Tone, Toss, Undo, KEY_CONTEXT,
+    ChooseFolder, Keep, PreviewState, QuickToss, StartOver, ToggleDetails, ToggleSettings, Toss,
+    Undo, KEY_CONTEXT,
 };
-use crate::files::{format_size, FileKind};
-use crate::session::Decision;
+use crate::core::files::{format_size, FileKind};
+use crate::core::session::Decision;
+use crate::core::state::{Banner, Event, Screen, Tone};
 use crate::update::UpdateStatus;
 
 impl Render for QuickToss {
@@ -39,7 +40,7 @@ impl Render for QuickToss {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(match self.screen {
+            .child(match self.state.screen {
                 Screen::Welcome => self.render_welcome(cx).into_any_element(),
                 Screen::Viewing => self.render_viewer(window, cx).into_any_element(),
                 Screen::Complete => self.render_complete(cx).into_any_element(),
@@ -81,12 +82,12 @@ impl QuickToss {
                     .primary()
                     .large()
                     .icon(IconName::FolderOpen)
-                    .label(if self.scanning {
+                    .label(if self.state.scanning() {
                         "Opening\u{2026}"
                     } else {
                         "Choose a folder"
                     })
-                    .loading(self.scanning)
+                    .loading(self.state.scanning())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.choose_folder(&ChooseFolder, window, cx)
                     })),
@@ -97,14 +98,15 @@ impl QuickToss {
     // ---- viewer -----------------------------------------------------------
 
     fn render_viewer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let total = self.session.files.len();
-        let position = (self.session.current_index + 1).min(total);
-        let progress = self.session.progress();
-        let can_undo = self.session.can_undo();
+        let total = self.state.session.files.len();
+        let position = (self.state.session.current_index + 1).min(total);
+        let progress = self.state.session.progress();
+        let can_undo = self.state.session.can_undo();
         // Which folder you're in: obvious when you picked it, less so twenty
         // files later, and it's the difference between confident tossing and
         // second-guessing.
         let folder = self
+            .state
             .session
             .folder_path
             .as_deref()
@@ -248,7 +250,11 @@ impl QuickToss {
             .justify_center()
             .p_6()
             .child(body)
-            .children(self.flash.map(|decision| self.render_flash(decision, cx)))
+            .children(
+                self.state
+                    .flash
+                    .map(|decision| self.render_flash(decision, cx)),
+            )
     }
 
     /// The end of the line for a file macOS can't draw: name it, and point at
@@ -313,7 +319,7 @@ impl QuickToss {
         };
 
         let muted = cx.theme().muted_foreground;
-        let busy = self.busy;
+        let busy = self.state.busy();
 
         v_flex()
             .border_t_1()
@@ -342,7 +348,7 @@ impl QuickToss {
                                     .child("\u{00b7}")
                                     .child(kind_label(file.kind)),
                             )
-                            .when(self.show_details, |this| {
+                            .when(self.state.show_details, |this| {
                                 this.child(
                                     v_flex()
                                         .mt_2()
@@ -417,9 +423,9 @@ impl QuickToss {
     // ---- completion -------------------------------------------------------
 
     fn render_complete(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tossed = self.session.tossed.len();
-        let kept = self.session.kept.len();
-        let can_undo = self.session.can_undo();
+        let tossed = self.state.session.tossed.len();
+        let kept = self.state.session.kept.len();
+        let can_undo = self.state.session.can_undo();
         let muted = cx.theme().muted_foreground;
 
         v_flex()
@@ -451,8 +457,7 @@ impl QuickToss {
                             .icon(IconName::FolderOpen)
                             .label("Choose another folder")
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_over(&StartOver, window, cx);
-                                this.choose_folder(&ChooseFolder, window, cx);
+                                this.handle(Event::ChooseAnother, Some(window), cx);
                             })),
                     )
                     .when(can_undo, |this| {
@@ -497,7 +502,7 @@ impl QuickToss {
     // ---- settings ---------------------------------------------------------
 
     fn render_settings(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        if !self.settings_open {
+        if !self.state.settings_open {
             return None;
         }
 
@@ -553,16 +558,16 @@ impl QuickToss {
                                     "sound-effects",
                                     "Sound effects",
                                     "A short cue on every decision.",
-                                    self.settings.sound_effects,
-                                    |settings, value| settings.sound_effects = value,
+                                    self.state.settings.sound_effects,
+                                    Event::SetSoundEffects,
                                     cx,
                                 ))
                                 .child(self.render_toggle(
                                     "confirm-toss",
                                     "Confirm before tossing",
                                     "Ask before a file goes to the Trash.",
-                                    self.settings.confirm_toss,
-                                    |settings, value| settings.confirm_toss = value,
+                                    self.state.settings.confirm_toss,
+                                    Event::SetConfirmToss,
                                     cx,
                                 )),
                         ),
@@ -576,7 +581,7 @@ impl QuickToss {
         title: &'static str,
         description: &'static str,
         checked: bool,
-        apply: fn(&mut crate::settings::Settings, bool),
+        event: fn(bool) -> Event,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         h_flex()
@@ -599,9 +604,8 @@ impl QuickToss {
                 Switch::new(id)
                     .checked(checked)
                     .accessibility_label(title)
-                    .on_click(cx.listener(move |this, value: &bool, _window, cx| {
-                        let value = *value;
-                        this.update_setting(|settings| apply(settings, value), cx);
+                    .on_click(cx.listener(move |this, value: &bool, window, cx| {
+                        this.handle(event(*value), Some(window), cx);
                     })),
             )
     }
@@ -652,7 +656,7 @@ impl QuickToss {
     }
 
     fn render_banner(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let Banner { text, tone } = self.banner.clone()?;
+        let Banner { text, tone, .. } = self.state.banner.clone()?;
 
         let tint = match tone {
             Tone::Neutral => cx.theme().foreground,
@@ -752,7 +756,7 @@ pub fn format_modified(modified: &std::time::SystemTime) -> String {
 mod tests {
     // By name: gpui's glob brings a `test` macro that would shadow Rust's.
     use super::{format_modified, kind_label, summary_line};
-    use crate::files::FileKind;
+    use crate::core::files::FileKind;
 
     #[test]
     fn the_summary_matches_the_tally() {

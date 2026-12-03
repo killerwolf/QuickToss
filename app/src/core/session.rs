@@ -2,11 +2,11 @@
 //! and the undo stack behind `Cmd+Z`.
 //!
 //! Port of the old `src/hooks/useFileSession.ts`. It is deliberately free of
-//! any GPUI or filesystem dependency — the trash call lives in the view layer
-//! and only calls `record_toss` once the file has actually moved, so a failed
+//! any GPUI or filesystem dependency — the trash call is an effect, and the
+//! state machine only calls `record` once the file has actually moved, so a failed
 //! trash operation can never be recorded as if it had succeeded.
 
-use crate::files::FileItem;
+use crate::core::files::FileItem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
@@ -34,10 +34,6 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     pub fn start(&mut self, files: Vec<FileItem>, folder_path: std::path::PathBuf) {
         *self = Session {
             files,
@@ -72,30 +68,20 @@ impl Session {
         (self.current_index as f32 / self.files.len() as f32).clamp(0.0, 1.0)
     }
 
-    pub fn keep(&mut self) {
-        let Some(file) = self.current().cloned() else {
-            return;
-        };
-
-        self.kept.push(file.clone());
-        self.undo_stack.push(DecisionRecord {
-            decision: Decision::Keep,
-            file_index: self.current_index,
-            file,
-        });
-        self.current_index += 1;
-    }
-
-    /// Commit a toss that has already happened on disk.
+    /// Commit a decision that has already been carried out.
     ///
-    /// `file_index` is passed in rather than read from `self` because the
-    /// trash operation is awaited first: by the time it returns, the caller's
-    /// notion of "the file I acted on" is the authority, not wherever the
-    /// session happens to be pointing.
-    pub fn record_toss(&mut self, file_index: usize, file: FileItem) {
-        self.tossed.push(file.clone());
+    /// The index and the file are passed in rather than read from `self`
+    /// because the work is awaited first: by the time it finishes, what the
+    /// decision was made about is the authority, not wherever the session
+    /// happens to be pointing.
+    pub fn record(&mut self, decision: Decision, file_index: usize, file: FileItem) {
+        let bucket = match decision {
+            Decision::Toss => &mut self.tossed,
+            Decision::Keep => &mut self.kept,
+        };
+        bucket.push(file.clone());
         self.undo_stack.push(DecisionRecord {
-            decision: Decision::Toss,
+            decision,
             file_index,
             file,
         });
@@ -125,7 +111,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files::FileKind;
+    use crate::core::files::FileKind;
     use std::path::PathBuf;
     use std::time::SystemTime;
 
@@ -141,7 +127,7 @@ mod tests {
     }
 
     fn started(names: &[&str]) -> Session {
-        let mut session = Session::new();
+        let mut session = Session::default();
         session.start(
             names.iter().map(|n| file(n)).collect(),
             PathBuf::from("/folder"),
@@ -149,9 +135,14 @@ mod tests {
         session
     }
 
+    fn keep(session: &mut Session) {
+        let file = session.current().cloned().expect("a file to keep");
+        session.record(Decision::Keep, session.current_index, file);
+    }
+
     #[test]
     fn fresh_session_is_not_complete() {
-        assert!(!Session::new().is_complete());
+        assert!(!Session::default().is_complete());
     }
 
     #[test]
@@ -159,17 +150,17 @@ mod tests {
         let mut session = started(&["a.txt", "b.txt"]);
         assert!(!session.is_complete());
 
-        session.keep();
+        keep(&mut session);
         assert!(!session.is_complete());
 
-        session.keep();
+        keep(&mut session);
         assert!(session.is_complete());
     }
 
     #[test]
     fn undoing_the_last_file_reopens_the_session() {
         let mut session = started(&["a.txt"]);
-        session.keep();
+        keep(&mut session);
         assert!(session.is_complete());
 
         session.undo();
@@ -192,7 +183,7 @@ mod tests {
     fn keep_advances_and_records_an_undo_entry() {
         let mut session = started(&["a.txt", "b.txt"]);
 
-        session.keep();
+        keep(&mut session);
 
         assert_eq!(session.kept, vec![file("a.txt")]);
         assert_eq!(session.current_index, 1);
@@ -207,10 +198,10 @@ mod tests {
     }
 
     #[test]
-    fn record_toss_commits_and_advances() {
+    fn recording_a_toss_commits_and_advances() {
         let mut session = started(&["a.txt", "b.txt"]);
 
-        session.record_toss(0, file("a.txt"));
+        session.record(Decision::Toss, 0, file("a.txt"));
 
         assert_eq!(session.tossed, vec![file("a.txt")]);
         assert_eq!(session.current_index, 1);
@@ -227,9 +218,9 @@ mod tests {
     #[test]
     fn undo_walks_back_through_mixed_decisions_in_order() {
         let mut session = started(&["a.txt", "b.txt", "c.txt"]);
-        session.keep();
-        session.record_toss(1, file("b.txt"));
-        session.keep();
+        keep(&mut session);
+        session.record(Decision::Toss, 1, file("b.txt"));
+        keep(&mut session);
 
         assert_eq!(session.undo().unwrap().file, file("c.txt"));
         assert_eq!(session.current(), Some(&file("c.txt")));
@@ -240,30 +231,10 @@ mod tests {
         assert!(!session.can_undo());
     }
 
-    /// Characterises a defect (T6/D14): nothing ties a late toss to the folder
-    /// it was made in, so it lands on whichever session is open by then, and
-    /// silently skips that session's first files.
-    #[test]
-    fn a_late_toss_lands_on_whichever_session_is_open() {
-        let mut session = started(&["a.txt", "b.txt", "c.txt"]);
-        session.keep();
-        session.keep();
-        let in_flight = (session.current_index, file("c.txt"));
-
-        session.start(
-            vec![file("x.txt"), file("y.txt"), file("z.txt"), file("w.txt")],
-            PathBuf::from("/other"),
-        );
-        session.record_toss(in_flight.0, in_flight.1);
-
-        assert_eq!(session.tossed, vec![file("c.txt")]);
-        assert_eq!(session.current(), Some(&file("w.txt")));
-    }
-
     #[test]
     fn undo_reverses_a_keep() {
         let mut session = started(&["a.txt"]);
-        session.keep();
+        keep(&mut session);
 
         session.undo();
 
@@ -275,7 +246,7 @@ mod tests {
     #[test]
     fn undo_reverses_a_toss_bookkeeping_without_restoring_the_file() {
         let mut session = started(&["a.txt"]);
-        session.record_toss(0, file("a.txt"));
+        session.record(Decision::Toss, 0, file("a.txt"));
 
         session.undo();
 
@@ -295,7 +266,7 @@ mod tests {
     #[test]
     fn reset_clears_the_session() {
         let mut session = started(&["a.txt"]);
-        session.keep();
+        keep(&mut session);
 
         session.reset();
 
@@ -309,12 +280,12 @@ mod tests {
         let mut session = started(&["a.txt", "b.txt", "c.txt", "d.txt"]);
         assert_eq!(session.progress(), 0.0);
 
-        session.keep();
+        keep(&mut session);
         assert_eq!(session.progress(), 0.25);
 
-        session.keep();
-        session.keep();
-        session.keep();
+        keep(&mut session);
+        keep(&mut session);
+        keep(&mut session);
         assert_eq!(session.progress(), 1.0);
     }
 }
