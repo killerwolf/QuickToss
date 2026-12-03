@@ -159,14 +159,13 @@ fn show_window(view: &Entity<QuickToss>, cx: &mut App) {
     let options = window_options(cx);
     let view = view.clone();
 
-    cx.spawn(async move |cx| {
-        cx.open_window(options, |window, cx| {
-            view.update(cx, |this, cx| this.attach(window, cx));
-            cx.new(|cx| Root::new(AnyView::from(view), window, cx))
-        })
-        .expect("failed to open the QuickToss window");
+    // At once, not in a task: two clicks on the Dock icon must not both find no
+    // window and open one each.
+    cx.open_window(options, |window, cx| {
+        view.update(cx, |this, cx| this.attach(window, cx));
+        cx.new(|cx| Root::new(AnyView::from(view), window, cx))
     })
-    .detach();
+    .expect("failed to open the QuickToss window");
 }
 
 #[cfg(test)]
