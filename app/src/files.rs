@@ -261,4 +261,54 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("quicktoss-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn names(files: &[FileItem]) -> Vec<&str> {
+        files.iter().map(|f| f.name.as_str()).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_ignores_symlinks_and_packages_but_shows_hidden_files() {
+        let dir = scratch("scan-kinds");
+        fs::write(dir.join(".secret.txt"), b"x").unwrap();
+        fs::write(dir.join("PHOTO.JPG"), b"x").unwrap();
+        fs::create_dir(dir.join("deck.pdf")).unwrap();
+        std::os::unix::fs::symlink(dir.join("PHOTO.JPG"), dir.join("link.jpg")).unwrap();
+
+        let found = scan_folder(&dir).unwrap();
+
+        let mut seen = names(&found);
+        seen.sort();
+        assert_eq!(seen, vec![".secret.txt", "PHOTO.JPG"]);
+        assert!(found.iter().all(|f| f.kind != FileKind::Other));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_of_the_same_age_are_ordered_by_name_bytes() {
+        let dir = scratch("scan-ties");
+        let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        for name in ["b.txt", "a.txt", "Z.txt"] {
+            let file = fs::File::create(dir.join(name)).unwrap();
+            file.set_modified(when).unwrap();
+        }
+
+        assert_eq!(
+            names(&scan_folder(&dir).unwrap()),
+            vec!["Z.txt", "a.txt", "b.txt"]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scanning_a_folder_that_is_not_there_is_an_error() {
+        assert!(scan_folder(&scratch("scan-gone").join("nope")).is_err());
+    }
 }

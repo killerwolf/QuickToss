@@ -747,3 +747,40 @@ pub fn format_modified(modified: &std::time::SystemTime) -> String {
     let datetime: chrono::DateTime<chrono::Local> = (*modified).into();
     datetime.format("%b %-d, %Y at %H:%M").to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    // By name: gpui's glob brings a `test` macro that would shadow Rust's.
+    use super::{format_modified, kind_label, summary_line};
+    use crate::files::FileKind;
+
+    #[test]
+    fn the_summary_matches_the_tally() {
+        assert_eq!(
+            summary_line(2, 1),
+            "That folder is a lot lighter than it was."
+        );
+        assert_eq!(
+            summary_line(1, 2),
+            "Mostly keepers \u{2014} at least now you know."
+        );
+        assert_eq!(summary_line(1, 1), "An even split. Decisive.");
+    }
+
+    #[test]
+    fn dates_read_like_the_old_build() {
+        use chrono::TimeZone;
+        let when = chrono::Local
+            .with_ymd_and_hms(2026, 9, 10, 22, 41, 0)
+            .unwrap();
+        assert_eq!(format_modified(&when.into()), "Sep 10, 2026 at 22:41");
+    }
+
+    #[test]
+    fn kinds_are_named_in_words() {
+        assert_eq!(kind_label(FileKind::Image), "Image");
+        assert_eq!(kind_label(FileKind::Document), "Document");
+        assert_eq!(kind_label(FileKind::Video), "Video");
+        assert_eq!(kind_label(FileKind::Other), "File");
+    }
+}

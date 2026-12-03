@@ -131,4 +131,27 @@ mod tests {
         assert_eq!(load(&path), Settings::default());
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
+
+    #[test]
+    fn a_key_of_the_wrong_type_falls_back_to_every_default() {
+        let path = temp_file("wrong-type");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"soundEffects": "no", "confirmDelete": false}"#).unwrap();
+
+        assert_eq!(load(&path), Settings::default());
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_missing_key_keeps_the_other_one() {
+        let path = temp_file("partial");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, r#"{"confirmDelete": false}"#).unwrap();
+
+        let settings = load(&path);
+
+        assert!(settings.sound_effects);
+        assert!(!settings.confirm_toss);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
 }

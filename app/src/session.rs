@@ -225,14 +225,39 @@ mod tests {
     }
 
     #[test]
-    fn a_toss_that_never_reaches_record_toss_leaves_no_trace() {
-        // Stands in for a failed `move_to_trash`: the view layer returns early
-        // without calling record_toss, and the session is untouched.
-        let session = started(&["a.txt"]);
+    fn undo_walks_back_through_mixed_decisions_in_order() {
+        let mut session = started(&["a.txt", "b.txt", "c.txt"]);
+        session.keep();
+        session.record_toss(1, file("b.txt"));
+        session.keep();
 
+        assert_eq!(session.undo().unwrap().file, file("c.txt"));
+        assert_eq!(session.current(), Some(&file("c.txt")));
+        assert_eq!(session.undo().unwrap().file, file("b.txt"));
         assert!(session.tossed.is_empty());
-        assert_eq!(session.current_index, 0);
-        assert!(session.undo_stack.is_empty());
+        assert_eq!(session.undo().unwrap().file, file("a.txt"));
+        assert!(session.kept.is_empty());
+        assert!(!session.can_undo());
+    }
+
+    /// Characterises a defect (T6/D14): nothing ties a late toss to the folder
+    /// it was made in, so it lands on whichever session is open by then, and
+    /// silently skips that session's first files.
+    #[test]
+    fn a_late_toss_lands_on_whichever_session_is_open() {
+        let mut session = started(&["a.txt", "b.txt", "c.txt"]);
+        session.keep();
+        session.keep();
+        let in_flight = (session.current_index, file("c.txt"));
+
+        session.start(
+            vec![file("x.txt"), file("y.txt"), file("z.txt"), file("w.txt")],
+            PathBuf::from("/other"),
+        );
+        session.record_toss(in_flight.0, in_flight.1);
+
+        assert_eq!(session.tossed, vec![file("c.txt")]);
+        assert_eq!(session.current(), Some(&file("w.txt")));
     }
 
     #[test]

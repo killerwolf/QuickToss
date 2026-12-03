@@ -39,6 +39,9 @@ jobs:
         run: cargo fmt --check
         working-directory: app
 
+      - name: Check the release version script
+        run: scripts/test-set-version.sh
+
       - name: Run linter
         run: cargo clippy --all-targets -- -D warnings
         working-directory: app
@@ -47,18 +50,51 @@ jobs:
       # the Quick Look bridge against real files — the runner has macOS, so
       # QLThumbnailGenerator is genuinely exercised rather than mocked.
       - name: Run tests
-        run: cargo test
+        run: cargo test --locked
         working-directory: app
 
       # Everything above passes on an app that opens to a blank window,
       # because nothing above builds the bundle it actually ships.
       - name: Build the app bundle
-        run: scripts/bundle.sh
+        run: scripts/bundle.sh --dmg
+
+      - name: Upload the DMG
+        uses: actions/upload-artifact@v7
+        with:
+          name: quicktoss-pr
+          path: dist/*.dmg
+          retention-days: 7
+          if-no-files-found: error
+
+  # The other architecture the release ships, checked on every PR so an
+  # Intel-only break doesn't wait for a tag to be noticed. Its own job because
+  # installing the target would make bundle.sh above build twice over.
+  intel:
+    name: Check Intel
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+
+      - name: Check the Intel build
+        run: cargo check --locked --target x86_64-apple-darwin
+        working-directory: app
 
   build:
     name: Build & Publish macOS (universal)
     runs-on: macos-latest
-    needs: test
+    needs: [test, intel]
     # Runs on a version tag push (v*) or when triggered manually from any branch.
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     permissions:
@@ -88,10 +124,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          echo "Setting app version to $VERSION"
-          # Only the [package] version, which is the first `version = ` line.
-          sed -i '' "0,/^version = \".*\"/s//version = \"$VERSION\"/" app/Cargo.toml
-          grep -m1 '^version' app/Cargo.toml
+          scripts/set-version.sh "$VERSION"
 
       - name: Build the DMG
         run: scripts/bundle.sh --dmg
