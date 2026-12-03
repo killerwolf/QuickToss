@@ -6,7 +6,7 @@
 //! two panels of its own furniture; here the window is a neutral ground and
 //! the file is the only thing with any weight on it.
 
-use gpui_kit::base::{h_flex, v_flex, StyledExt};
+use gpui_kit::base::{h_flex, v_flex, FocusTrapElement, StyledExt};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, IconName, Sizable};
@@ -39,6 +39,12 @@ impl Render for QuickToss {
             .on_action(cx.listener(Self::choose_folder))
             .on_action(cx.listener(Self::start_over))
             .on_action(cx.listener(Self::dismiss))
+            .on_action(cx.listener(Self::on_space))
+            .on_action(cx.listener(Self::close_window))
+            .on_action(cx.listener(Self::minimize))
+            .on_action(cx.listener(Self::zoom))
+            .capture_any_mouse_up(cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .relative()
             .size_full()
             .bg(cx.theme().background)
@@ -92,6 +98,7 @@ impl QuickToss {
                     })
                     .loading(self.state.scanning())
                     .on_click(cx.listener(|this, _, window, cx| {
+
                         this.choose_folder(&ChooseFolder, window, cx)
                     })),
             )
@@ -123,6 +130,12 @@ impl QuickToss {
             // are" without taking a row of its own.
             .child(
                 div()
+                    .id("progress")
+                    .role(Role::ProgressIndicator)
+                    .aria_label("Files gone through")
+                    .aria_min_numeric_value(0.)
+                    .aria_max_numeric_value(total as f64)
+                    .aria_numeric_value(self.state.session.current_index as f64)
                     .h(px(2.))
                     .w_full()
                     .bg(cx.theme().border)
@@ -174,6 +187,7 @@ impl QuickToss {
                                     .ghost()
                                     .small()
                                     .icon(IconName::Settings)
+                                    .accessibility_label("Settings")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_settings(&ToggleSettings, window, cx)
                                     })),
@@ -306,6 +320,9 @@ impl QuickToss {
             .justify_center()
             .child(
                 div()
+                    .id("flash")
+                    .role(Role::Status)
+                    .aria_label(label)
                     .px_6()
                     .py_3()
                     .rounded_full()
@@ -381,6 +398,7 @@ impl QuickToss {
                             .xsmall()
                             .icon(IconName::Eye)
                             .tooltip("File details (I)")
+                            .accessibility_label("File details")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_details(&ToggleDetails, window, cx)
                             })),
@@ -519,14 +537,24 @@ impl QuickToss {
                 .items_center()
                 .justify_center()
                 .bg(hsla(0., 0., 0., 0.45))
+                // Nothing behind it can be hovered, pressed or scrolled, so the
+                // click that closes the settings doesn't also land on Toss.
+                .occlude()
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
                         this.toggle_settings(&ToggleSettings, window, cx)
                     }),
                 )
                 .child(
                     v_flex()
+                        .id("settings-card")
+                        .role(Role::Dialog)
+                        .aria_label("Settings")
+                        .track_focus(&self.settings_focus)
+                        .focus_trap("settings-trap", &self.settings_focus)
                         .w(px(420.))
                         .rounded_xl()
                         .border_1()
@@ -550,6 +578,7 @@ impl QuickToss {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Close)
+                                        .accessibility_label("Close settings")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.toggle_settings(&ToggleSettings, window, cx)
                                         })),
@@ -678,6 +707,12 @@ impl QuickToss {
                 .justify_center()
                 .child(
                     h_flex()
+                        .id("banner")
+                        .role(match tone {
+                            Tone::Neutral => Role::Status,
+                            Tone::Problem => Role::Alert,
+                        })
+                        .aria_label(text.clone())
                         .items_center()
                         .gap_2()
                         .rounded_full()

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 use crate::core::files::{self, FileItem};
@@ -15,6 +16,7 @@ use crate::core::session::Decision;
 use crate::core::settings;
 use crate::core::state::{Effect, Event, State};
 use crate::platform::sound::Sounds;
+use crate::platform::system;
 use crate::platform::trash::{SystemTrash, Trash};
 use crate::platform::update::{self, UpdateStatus};
 use crate::previews::Previews;
@@ -31,6 +33,12 @@ actions!(
         ChooseFolder,
         StartOver,
         Dismiss,
+        /// Space: keeps the file, unless it is pressing the button that has
+        /// the keyboard focus.
+        Space,
+        CloseWindow,
+        Minimize,
+        Zoom,
     ]
 );
 
@@ -50,6 +58,10 @@ pub struct QuickToss {
     pub sounds: Sounds,
     pub trash: Arc<dyn Trash>,
     pub focus_handle: FocusHandle,
+    /// Holds the keyboard while the settings are open.
+    pub settings_focus: FocusHandle,
+    /// What ties the view to the window showing it. Replaced with the window.
+    window_subscriptions: Vec<Subscription>,
 
     pub previews: Previews,
 
@@ -70,12 +82,56 @@ impl QuickToss {
             sounds: Sounds::load(),
             trash: Arc::new(SystemTrash),
             focus_handle: cx.focus_handle(),
+            settings_focus: cx.focus_handle(),
+            window_subscriptions: vec![],
             previews: Previews::default(),
             update: None,
         };
 
         this.check_for_updates(cx);
         this
+    }
+
+    /// Follow the window the view has just been put in.
+    pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_subscriptions = vec![
+            // Follow the system's light/dark setting, now and whenever it
+            // changes: the app is a neutral frame around someone else's files,
+            // and should sit where the rest of the desktop sits.
+            cx.observe_window_appearance(window, |_, window, cx| follow_system(window, cx)),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    cx.set_reduce_motion(system::reduce_motion());
+                }
+            }),
+            // A button that had the keyboard and then went away, or was
+            // disabled, takes the focus with it. Without this the keys would
+            // stop answering until the next click.
+            cx.on_focus_lost(window, |this, window, cx| this.take_focus(window, cx)),
+        ];
+        follow_system(window, cx);
+        cx.set_reduce_motion(system::reduce_motion());
+        self.take_focus(window, cx);
+    }
+
+    /// Put the keyboard where it belongs: on the settings while they are open,
+    /// on the files otherwise.
+    pub fn take_focus(&self, window: &mut Window, cx: &mut App) {
+        let handle = if self.state.settings_open {
+            &self.settings_focus
+        } else {
+            &self.focus_handle
+        };
+        window.focus(handle, cx);
+    }
+
+    /// When the mouse is let go, the keyboard goes back to the files: the next
+    /// Space keeps the file in front, it doesn't press the button that was
+    /// clicked, or that the pointer slid off.
+    pub fn on_mouse_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.state.settings_open {
+            self.take_focus(window, cx);
+        }
     }
 
     // ---- events in, effects out -------------------------------------------
@@ -86,8 +142,16 @@ impl QuickToss {
     /// that come back from background work have none, and never lead to one.
     pub fn handle(&mut self, event: Event, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let mut window = window;
+        let before = (self.state.settings_open, self.state.screen);
+
         for effect in self.state.update(event) {
             self.perform(effect, window.as_deref_mut(), cx);
+        }
+
+        if let Some(window) = window {
+            if (self.state.settings_open, self.state.screen) != before {
+                self.take_focus(window, cx);
+            }
         }
         cx.notify();
     }
@@ -253,6 +317,28 @@ impl QuickToss {
         self.handle(Event::Dismiss, Some(w), cx);
     }
 
+    /// Space on a button reached with Tab presses that button; anywhere else it
+    /// keeps the file.
+    pub fn on_space(&mut self, _: &Space, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focus_handle.is_focused(window) {
+            self.handle(Event::Decide(Decision::Keep), Some(window), cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    pub fn close_window(&mut self, _: &CloseWindow, window: &mut Window, _: &mut Context<Self>) {
+        window.remove_window();
+    }
+
+    pub fn minimize(&mut self, _: &Minimize, window: &mut Window, _: &mut Context<Self>) {
+        window.minimize_window();
+    }
+
+    pub fn zoom(&mut self, _: &Zoom, window: &mut Window, _: &mut Context<Self>) {
+        window.zoom_window();
+    }
+
     /// Open the current file in whatever app owns it: whatever QuickToss can't
     /// draw, the file's real application can.
     pub fn open_externally(&mut self, _: &OpenExternally, w: &mut Window, cx: &mut Context<Self>) {
@@ -297,4 +383,8 @@ impl QuickToss {
     pub fn current_file(&self) -> Option<&FileItem> {
         self.state.session.current()
     }
+}
+
+fn follow_system(window: &mut Window, cx: &mut App) {
+    Theme::sync_system_appearance(Some(window), cx);
 }
