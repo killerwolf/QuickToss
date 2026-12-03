@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::Theme;
 use gpui_kit::*;
 
 use crate::core::files::{self, FileItem};
@@ -20,6 +19,7 @@ use crate::platform::system;
 use crate::platform::trash::{SystemTrash, Trash};
 use crate::platform::update::{self, UpdateStatus};
 use crate::previews::Previews;
+use crate::ui::theme::follow_system;
 
 actions!(
     quicktoss,
@@ -63,6 +63,9 @@ pub struct QuickToss {
     /// What ties the view to the window showing it. Replaced with the window.
     window_subscriptions: Vec<Subscription>,
 
+    /// The mouse went down on the bar, and may be about to drag the window.
+    pub bar_pressed: bool,
+
     pub previews: Previews,
 
     pub update: Option<UpdateStatus>,
@@ -84,6 +87,7 @@ impl QuickToss {
             focus_handle: cx.focus_handle(),
             settings_focus: cx.focus_handle(),
             window_subscriptions: vec![],
+            bar_pressed: false,
             previews: Previews::default(),
             update: None,
         };
@@ -129,6 +133,7 @@ impl QuickToss {
     /// Space keeps the file in front, it doesn't press the button that was
     /// clicked, or that the pointer slid off.
     pub fn on_mouse_up(&mut self, _: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.bar_pressed = false;
         if !self.state.settings_open {
             self.take_focus(window, cx);
         }
@@ -383,8 +388,4 @@ impl QuickToss {
     pub fn current_file(&self) -> Option<&FileItem> {
         self.state.session.current()
     }
-}
-
-fn follow_system(window: &mut Window, cx: &mut App) {
-    Theme::sync_system_appearance(Some(window), cx);
 }

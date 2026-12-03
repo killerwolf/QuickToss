@@ -29,6 +29,7 @@ use gpui_kit::*;
 use crate::app::QuickToss;
 use crate::core::state::{Effect, Event};
 use crate::platform::update::UpdateStatus;
+use crate::previews::Content;
 
 pub fn start(view: Entity<QuickToss>, cx: &mut App) {
     let Ok(script) = std::env::var("QUICKTOSS_DRIVE") else {
@@ -95,6 +96,8 @@ fn perform(
     window: &mut Window,
     cx: &mut App,
 ) {
+    // A window behind others isn't drawn by the system; events need it to be.
+    window.draw(cx).clear(cx);
     match verb {
         "open" => view.update(cx, |this, cx| {
             let effects = this.state.update(Event::ChooseFolder);
@@ -161,6 +164,7 @@ fn perform(
                 ThemeMode::Light
             };
             Theme::change(mode, Some(window), cx);
+            crate::ui::theme::apply(cx);
         }
         "banner" => view.update(cx, |this, cx| {
             this.handle(Event::SettingsNotSaved, Some(window), cx)
@@ -191,6 +195,15 @@ fn perform(
                 this.state.settings.confirm_toss,
                 this.state.banner.as_ref().map(|banner| &banner.text),
             );
+            let path = this.current_file().map(|file| file.path.clone());
+            if let Some(Content::Text(page)) = path.and_then(|path| this.previews.get(&path)) {
+                println!(
+                    "DRIVE text in {:?}, from piece {:?} of {}",
+                    page.list.viewport_bounds(),
+                    page.list.logical_scroll_top().item_ix,
+                    page.pieces.len(),
+                );
+            }
         }
         _ => println!("DRIVE unknown step {verb}"),
     }

@@ -4,8 +4,10 @@
 //! Loading ahead is what makes the next file appear at once. Letting go is what
 //! keeps a folder of two hundred photos from holding two hundred decoded photos.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::*;
@@ -30,10 +32,29 @@ pub struct TextPage {
     /// Where it is scrolled to. Goes with the page, so every file opens at its
     /// first line.
     pub list: ListState,
+    /// The width the pieces were last laid out at.
+    width: Rc<Cell<Pixels>>,
+}
+
+impl TextPage {
+    /// Call once the list is laid out. It forgets every height when the width
+    /// changes, the first time included, and then takes a piece it hasn't laid
+    /// out for nothing at all: scrolling would stop short, and the scroll bar
+    /// would show a page's worth of text. A line each is close enough.
+    pub fn guess_heights(&self) {
+        let width = self.list.viewport_bounds().size.width;
+        if self.width.replace(width) != width {
+            let _ = self.list.clone().with_uniform_item_height(LINE_HEIGHT);
+        }
+    }
 }
 
 /// How far beyond the visible part of a text to lay out.
 const TEXT_OVERDRAW: Pixels = px(400.);
+
+/// The height of a line of text, and the guess at the height of a piece not laid
+/// out yet: it lets the scroll bar say how long the text is from the start.
+pub const LINE_HEIGHT: Pixels = px(22.);
 
 struct Slot {
     content: Option<Content>,
@@ -148,6 +169,7 @@ fn load<V: 'static>(
                         list: ListState::new(pieces.len(), ListAlignment::Top, TEXT_OVERDRAW),
                         pieces: Arc::new(pieces),
                         truncated,
+                        width: Rc::default(),
                     })
                 }
                 Preview::Unavailable => Content::Unavailable,

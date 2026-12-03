@@ -55,8 +55,12 @@ fn window_options(cx: &mut App) -> WindowOptions {
         ))),
         titlebar: Some(TitlebarOptions {
             title: Some("QuickToss".into()),
-            ..Default::default()
+            // The app's own bar is the title bar; the system draws its three
+            // buttons in it.
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(19.), px(19.))),
         }),
+        app_owns_titlebar_drag: true,
         window_min_size: Some(size(px(720.), px(560.))),
         ..Default::default()
     }
