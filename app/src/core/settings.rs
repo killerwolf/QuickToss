@@ -5,25 +5,24 @@
 //! the preferences they already set.
 
 use anyhow::{Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Settings {
     /// Audio feedback on each decision.
-    #[serde(rename = "soundEffects", default = "yes")]
+    #[serde(rename = "soundEffects")]
     pub sound_effects: bool,
 
     /// Ask before moving a file to the Trash. On by default, because the
     /// keyboard shortcuts are fast enough to fire by accident.
-    #[serde(rename = "confirmDelete", default = "yes")]
+    #[serde(rename = "confirmDelete")]
     pub confirm_toss: bool,
 }
 
-fn yes() -> bool {
-    true
-}
+const SOUND_EFFECTS: &str = "soundEffects";
+const CONFIRM_TOSS: &str = "confirmDelete";
 
 impl Default for Settings {
     fn default() -> Self {
@@ -50,15 +49,23 @@ pub fn load(path: &Path) -> Settings {
         return Settings::default();
     };
 
-    match serde_json::from_str(&contents) {
-        Ok(settings) => settings,
+    let saved: serde_json::Value = match serde_json::from_str(&contents) {
+        Ok(saved) => saved,
         Err(error) => {
             eprintln!(
                 "Ignoring unreadable settings at {}: {error}",
                 path.display()
             );
-            Settings::default()
+            return Settings::default();
         }
+    };
+
+    // One at a time: a value that makes no sense doesn't cost the other.
+    let defaults = Settings::default();
+    let read = |key: &str, default: bool| saved[key].as_bool().unwrap_or(default);
+    Settings {
+        sound_effects: read(SOUND_EFFECTS, defaults.sound_effects),
+        confirm_toss: read(CONFIRM_TOSS, defaults.confirm_toss),
     }
 }
 
@@ -135,19 +142,23 @@ mod tests {
     fn malformed_json_degrades_to_defaults() {
         let path = temp_file("malformed");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, "{not json").unwrap();
-
-        assert_eq!(load(&path), Settings::default());
+        for contents in ["{not json", "", "[1]", "null", "3"] {
+            fs::write(&path, contents).unwrap();
+            assert_eq!(load(&path), Settings::default(), "{contents}");
+        }
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
-    fn a_key_of_the_wrong_type_falls_back_to_every_default() {
+    fn a_key_of_the_wrong_type_keeps_the_other_one() {
         let path = temp_file("wrong-type");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, r#"{"soundEffects": "no", "confirmDelete": false}"#).unwrap();
 
-        assert_eq!(load(&path), Settings::default());
+        let settings = load(&path);
+
+        assert!(settings.sound_effects);
+        assert!(!settings.confirm_toss);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
