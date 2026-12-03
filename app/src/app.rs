@@ -245,6 +245,22 @@ impl QuickToss {
                 })
                 .detach();
             }
+            Effect::Restore { ticket, from, to } => {
+                let trash = self.trash.clone();
+                cx.spawn(async move |this, cx| {
+                    let result = cx
+                        .background_spawn(async move {
+                            trash.restore(&from, &to).inspect_err(|error| {
+                                eprintln!("Could not bring back {}: {error}", to.display());
+                            })
+                        })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        this.handle(Event::Restored { ticket, result }, None, cx)
+                    })
+                })
+                .detach();
+            }
             Effect::OpenFile(path) => cx.open_with_system(&path),
             Effect::SaveSettings(settings) => {
                 if let Some(path) = &self.settings_path {

@@ -26,3 +26,30 @@ impl fmt::Display for TrashError {
 }
 
 impl std::error::Error for TrashError {}
+
+/// Why a tossed file couldn't be brought back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestoreError {
+    /// It isn't in the Trash any more, or what is there isn't it.
+    Missing,
+    /// Something has its name now. It is never replaced.
+    Occupied,
+    /// The folder it came from is gone.
+    NoFolder,
+    NotPermitted,
+    Other(String),
+}
+
+impl fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RestoreError::Missing => f.write_str("it is no longer in the Trash"),
+            RestoreError::Occupied => f.write_str("another file has its name now"),
+            RestoreError::NoFolder => f.write_str("the folder it came from is gone"),
+            RestoreError::NotPermitted => f.write_str("macOS didn\u{2019}t allow it"),
+            RestoreError::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for RestoreError {}

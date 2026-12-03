@@ -10,6 +10,16 @@ Downloads for every release are on the
 
 ## [Unreleased]
 
+### Changed
+
+- **Undoing a toss brings the file back** from the Trash to where it was. It never
+  replaces a file that has taken its name since, and says why when it can't.
+
+### Fixed
+
+- A setting that can't be read no longer resets the other one.
+- The README and the website no longer mention a swipe gesture the app doesn't have.
+
 ## [2.0.0] - 2026-09-10
 
 QuickToss is now a native Rust app built on [GPUI](https://gpui.rs) rather than an

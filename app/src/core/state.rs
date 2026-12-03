@@ -9,9 +9,9 @@
 
 use std::path::PathBuf;
 
-use super::error::TrashError;
+use super::error::{RestoreError, TrashError};
 use super::files::FileItem;
-use super::session::{Decision, Session};
+use super::session::{Decision, InTrash, Session};
 use super::settings::Settings;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -89,9 +89,13 @@ pub enum Event {
     FlashDone(Ticket),
     Trashed {
         ticket: Ticket,
-        result: Result<Option<PathBuf>, TrashError>,
+        result: Result<Option<InTrash>, TrashError>,
     },
     Undo,
+    Restored {
+        ticket: Ticket,
+        result: Result<(), RestoreError>,
+    },
     ToggleDetails,
     ToggleSettings,
     Dismiss,
@@ -123,6 +127,12 @@ pub enum Effect {
         ticket: Ticket,
         path: PathBuf,
     },
+    /// Bring a tossed file back to where it was.
+    Restore {
+        ticket: Ticket,
+        from: InTrash,
+        to: PathBuf,
+    },
     OpenFile(PathBuf),
     SaveSettings(Settings),
     ExpireBanner(u64),
@@ -140,6 +150,8 @@ pub struct State {
     /// The scan a folder is being picked or read for, if one is.
     scanning: Option<u64>,
     in_flight: Option<InFlight>,
+    /// A tossed file being brought back.
+    restoring: Option<Ticket>,
     session_id: u64,
     serial: u64,
 }
@@ -155,7 +167,7 @@ impl State {
     /// A decision is being carried out. Blocks a second one from landing on a
     /// file that's already on its way out.
     pub fn busy(&self) -> bool {
-        self.in_flight.is_some()
+        self.in_flight.is_some() || self.restoring.is_some()
     }
 
     pub fn scanning(&self) -> bool {
@@ -182,6 +194,7 @@ impl State {
             Event::FlashDone(ticket) => self.flash_done(ticket),
             Event::Trashed { ticket, result } => self.trashed(ticket, result),
             Event::Undo => self.undo(),
+            Event::Restored { ticket, result } => self.restored(ticket, result),
             Event::ToggleDetails => {
                 self.show_details = !self.show_details;
                 vec![]
@@ -367,7 +380,7 @@ impl State {
     fn trashed(
         &mut self,
         ticket: Ticket,
-        result: Result<Option<PathBuf>, TrashError>,
+        result: Result<Option<InTrash>, TrashError>,
     ) -> Vec<Effect> {
         if !self.is_in(ticket, Phase::Trashing) {
             return vec![];
@@ -390,7 +403,7 @@ impl State {
     }
 
     /// The decision in flight happened: count it and move on.
-    fn record(&mut self, trashed_to: Option<PathBuf>) -> Vec<Effect> {
+    fn record(&mut self, trashed_to: Option<InTrash>) -> Vec<Effect> {
         self.flash = None;
         if let Some(done) = self.in_flight.take() {
             self.session
@@ -403,7 +416,69 @@ impl State {
     }
 
     fn undo(&mut self) -> Vec<Effect> {
-        if self.busy() || self.settings_open || self.session.undo().is_none() {
+        if self.busy() || self.scanning() || self.settings_open {
+            return vec![];
+        }
+        let Some(last) = self.session.undo_stack.last().cloned() else {
+            return vec![];
+        };
+        if last.decision == Decision::Keep {
+            return self.step_back();
+        }
+
+        // The file first: a toss is only undone once the file is really back.
+        let Some(from) = last.trashed_to else {
+            return self.not_restored(RestoreError::Missing);
+        };
+        let ticket = Ticket {
+            session: self.session_id,
+            decision: self.next_serial(),
+        };
+        self.restoring = Some(ticket);
+        vec![Effect::Restore {
+            ticket,
+            from,
+            to: last.file.path,
+        }]
+    }
+
+    fn restored(&mut self, ticket: Ticket, result: Result<(), RestoreError>) -> Vec<Effect> {
+        if self.restoring != Some(ticket) || ticket.session != self.session_id {
+            return vec![];
+        }
+        self.restoring = None;
+        match result {
+            Ok(()) => self.step_back(),
+            Err(error) => self.not_restored(error),
+        }
+    }
+
+    /// The last file tossed stays tossed, and the reason is said.
+    fn not_restored(&mut self, error: RestoreError) -> Vec<Effect> {
+        // Nothing will bring that one back: it must not stand in the way of
+        // the decisions before it. Any other reason may go away.
+        let last = match error {
+            RestoreError::Missing => self.session.undo_stack.pop(),
+            _ => self.session.undo_stack.last().cloned(),
+        };
+        let Some(last) = last else {
+            return vec![];
+        };
+        let reason = match error {
+            RestoreError::Other(_) => String::new(),
+            error => format!(": {error}"),
+        };
+        vec![self.say(
+            format!(
+                "Couldn't bring back \u{201c}{}\u{201d}{reason}.",
+                last.file.name
+            ),
+            Tone::Problem,
+        )]
+    }
+
+    fn step_back(&mut self) -> Vec<Effect> {
+        if self.session.undo().is_none() {
             return vec![];
         }
         // Undoing from the summary puts you back in front of the file.
@@ -425,6 +500,7 @@ impl State {
 
     fn forget_in_flight(&mut self) {
         self.in_flight = None;
+        self.restoring = None;
         self.flash = None;
     }
 
@@ -463,6 +539,13 @@ mod tests {
             modified: SystemTime::UNIX_EPOCH,
             extension: ".txt".to_string(),
             kind: FileKind::Document,
+        }
+    }
+
+    fn in_trash(path: &str) -> InTrash {
+        InTrash {
+            path: path.into(),
+            id: Some((1, 2)),
         }
     }
 
@@ -527,7 +610,7 @@ mod tests {
         let ticket = toss_started(state);
         state.update(Event::Trashed {
             ticket,
-            result: Ok(None),
+            result: Ok(Some(in_trash("/trash/x"))),
         })
     }
 
@@ -701,7 +784,7 @@ mod tests {
 
         state.update(Event::Trashed {
             ticket,
-            result: Ok(None),
+            result: Ok(Some(in_trash("/trash/x"))),
         });
 
         assert!(!state.busy());
@@ -835,7 +918,7 @@ mod tests {
 
         state.update(Event::Trashed {
             ticket,
-            result: Ok(None),
+            result: Ok(Some(in_trash("/trash/x"))),
         });
         assert_eq!(current(&state), "b.txt");
         assert_eq!(state.session.tossed.len(), 1);
@@ -847,7 +930,7 @@ mod tests {
         let first = toss_started(&mut state);
         let result = Event::Trashed {
             ticket: first,
-            result: Ok(None),
+            result: Ok(Some(in_trash("/trash/x"))),
         };
         state.update(result.clone());
         let second = toss_started(&mut state);
@@ -873,7 +956,7 @@ mod tests {
 
         state.update(Event::Trashed {
             ticket,
-            result: Ok(None),
+            result: Ok(Some(in_trash("/trash/x"))),
         });
 
         assert!(state.session.tossed.is_empty());
@@ -904,6 +987,114 @@ mod tests {
         state.update(Event::Undo);
         assert_eq!(current(&state), "a.txt");
         assert!(state.update(Event::Undo).is_empty());
+    }
+
+    /// Undo, up to the file being asked for.
+    fn undo_started(state: &mut State) -> Ticket {
+        let effects = state.update(Event::Undo);
+        let [Effect::Restore { ticket, .. }] = effects[..] else {
+            panic!("expected a file to be brought back, got {effects:?}");
+        };
+        ticket
+    }
+
+    #[test]
+    fn undoing_a_toss_waits_for_the_file_to_be_back() {
+        let mut state = viewing(quiet(), &["a.txt", "b.txt"]);
+        toss(&mut state);
+
+        let effects = state.update(Event::Undo);
+        let [Effect::Restore { ticket, from, to }] = &effects[..] else {
+            panic!("{effects:?}");
+        };
+        assert_eq!(*from, in_trash("/trash/x"));
+        assert_eq!(*to, PathBuf::from("/folder/a.txt"));
+        let ticket = *ticket;
+
+        // Until it is, nothing else happens.
+        assert!(state.busy());
+        assert_eq!(current(&state), "b.txt");
+        assert!(state.update(Event::Undo).is_empty());
+        assert!(state.update(Event::Decide(Decision::Toss)).is_empty());
+        assert!(state.update(Event::StartOver).is_empty());
+        assert!(state.update(Event::ChooseFolder).is_empty());
+
+        let result = Ok(());
+        assert_eq!(
+            state.update(Event::Restored { ticket, result }),
+            vec![Effect::ShowCurrent]
+        );
+        assert!(!state.busy());
+        assert_eq!(current(&state), "a.txt");
+        assert!(state.session.tossed.is_empty());
+        assert!(!state.session.can_undo());
+    }
+
+    #[test]
+    fn undoing_the_last_toss_reopens_the_session_once_the_file_is_back() {
+        let mut state = viewing(quiet(), &["a.txt"]);
+        toss(&mut state);
+        let ticket = undo_started(&mut state);
+        assert_eq!(state.screen, Screen::Complete);
+
+        let result = Ok(());
+        state.update(Event::Restored { ticket, result });
+        assert_eq!(state.screen, Screen::Viewing);
+        assert_eq!(current(&state), "a.txt");
+    }
+
+    #[test]
+    fn a_file_that_cannot_come_back_stays_tossed_and_can_be_tried_again() {
+        let mut state = viewing(quiet(), &["a.txt", "b.txt"]);
+        toss(&mut state);
+        let ticket = undo_started(&mut state);
+        let result = Err(RestoreError::Occupied);
+        state.update(Event::Restored { ticket, result });
+
+        assert_eq!(
+            state.banner.as_ref().unwrap().text,
+            "Couldn't bring back \u{201c}a.txt\u{201d}: another file has its name now."
+        );
+        assert!(!state.busy());
+        assert_eq!(current(&state), "b.txt");
+        assert_eq!(state.session.tossed.len(), 1);
+        undo_started(&mut state);
+    }
+
+    #[test]
+    fn a_file_gone_from_the_trash_does_not_block_the_undos_before_it() {
+        let mut state = viewing(quiet(), &["a.txt", "b.txt", "c.txt"]);
+        keep(&mut state);
+        toss(&mut state);
+        let ticket = undo_started(&mut state);
+        let result = Err(RestoreError::Missing);
+        state.update(Event::Restored { ticket, result });
+
+        assert_eq!(
+            state.banner.as_ref().unwrap().text,
+            "Couldn't bring back \u{201c}b.txt\u{201d}: it is no longer in the Trash."
+        );
+        assert_eq!(state.session.tossed.len(), 1);
+
+        state.update(Event::Undo);
+        assert_eq!(current(&state), "a.txt");
+        assert!(state.session.kept.is_empty());
+    }
+
+    #[test]
+    fn a_stale_answer_about_a_file_coming_back_is_ignored() {
+        let mut state = viewing(quiet(), &["a.txt", "b.txt"]);
+        toss(&mut state);
+        let ticket = undo_started(&mut state);
+        let answer = Event::Restored {
+            ticket,
+            result: Ok(()),
+        };
+        state.update(answer.clone());
+        toss(&mut state);
+
+        assert!(state.update(answer).is_empty());
+        assert_eq!(state.session.tossed.len(), 1);
     }
 
     #[test]
@@ -998,11 +1189,11 @@ mod tests {
         let ticket = toss_started(&mut state);
         state.update(Event::Trashed {
             ticket,
-            result: Ok(Some("/trash/a.txt".into())),
+            result: Ok(Some(in_trash("/trash/a.txt"))),
         });
         assert_eq!(
             state.session.undo_stack[0].trashed_to,
-            Some("/trash/a.txt".into())
+            Some(in_trash("/trash/a.txt"))
         );
     }
 
@@ -1022,6 +1213,10 @@ mod tests {
                     ticket,
                     result: trash.discard(&path),
                 },
+                Effect::Restore { ticket, from, to } => Event::Restored {
+                    ticket,
+                    result: trash.restore(&from, &to),
+                },
                 _ => continue,
             };
             queue.extend(state.update(next));
@@ -1034,13 +1229,25 @@ mod tests {
     }
 
     impl Trash for FakeTrash {
-        fn discard(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+        fn restore(&self, from: &InTrash, to: &Path) -> Result<(), RestoreError> {
+            assert_eq!(from.path.file_name(), to.file_name());
+            let name = to.file_name().unwrap().to_string_lossy().into_owned();
+            let mut took = self.took.lock().unwrap();
+            let at = took.iter().position(|had| *had == name);
+            took.remove(at.ok_or(RestoreError::Missing)?);
+            Ok(())
+        }
+
+        fn discard(&self, path: &Path) -> Result<Option<InTrash>, TrashError> {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             if name == self.refuses {
                 return Err(TrashError::NotPermitted);
             }
             self.took.lock().unwrap().push(name.clone());
-            Ok(Some(Path::new("/trash").join(name)))
+            Ok(Some(InTrash {
+                path: Path::new("/trash").join(name),
+                id: None,
+            }))
         }
     }
 
@@ -1065,5 +1272,13 @@ mod tests {
         assert_eq!(*trash.took.lock().unwrap(), vec!["a.txt", "d.txt"]);
         assert_eq!(state.session.tossed.len(), 2);
         assert_eq!(state.session.kept.len(), 2);
+
+        // And back, to the first file.
+        for _ in 0..4 {
+            run(&mut state, Event::Undo, &trash);
+        }
+        assert_eq!(current(&state), "a.txt");
+        assert!(trash.took.lock().unwrap().is_empty());
+        assert!(state.session.tossed.is_empty());
     }
 }

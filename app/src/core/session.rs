@@ -23,10 +23,17 @@ pub struct DecisionRecord {
     pub decision: Decision,
     pub file_index: usize,
     pub file: FileItem,
-    /// Where a tossed file went, when the Trash said. Undo doesn't use it yet:
-    /// it is what putting the file back would start from.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub trashed_to: Option<PathBuf>,
+    /// Where a tossed file went, when the Trash said: undoing starts there.
+    pub trashed_to: Option<InTrash>,
+}
+
+/// A file in the Trash, recognisable: another may take its place there under
+/// the same name once the Trash has been emptied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InTrash {
+    pub path: PathBuf,
+    /// Device and file number, when they could be read.
+    pub id: Option<(u64, u64)>,
 }
 
 #[derive(Debug, Default)]
@@ -105,7 +112,7 @@ impl Session {
         decision: Decision,
         file_index: usize,
         file: FileItem,
-        trashed_to: Option<PathBuf>,
+        trashed_to: Option<InTrash>,
     ) {
         let bucket = match decision {
             Decision::Toss => &mut self.tossed,
@@ -121,12 +128,8 @@ impl Session {
         self.current_index = file_index + 1;
     }
 
-    /// Undo the last decision.
-    ///
-    /// Undoing a toss doesn't pull the file back out of the Trash — that can't
-    /// be automated reliably — it only stops counting it as tossed and puts it
-    /// back in front of you as undecided. The file itself is one drag out of
-    /// the Trash, which is the recovery path the app has always relied on.
+    /// Undo the last decision: stop counting the file and put it back in front,
+    /// undecided. For a toss, the file itself is brought back first.
     pub fn undo(&mut self) -> Option<DecisionRecord> {
         let record = self.undo_stack.pop()?;
 
@@ -146,6 +149,13 @@ mod tests {
     use super::*;
     use crate::core::files::FileKind;
     use std::time::SystemTime;
+
+    fn in_trash(path: &str) -> InTrash {
+        InTrash {
+            path: path.into(),
+            id: Some((1, 2)),
+        }
+    }
 
     fn file(name: &str) -> FileItem {
         FileItem {
@@ -238,7 +248,7 @@ mod tests {
             Decision::Toss,
             0,
             file("a.txt"),
-            Some("/trash/a.txt".into()),
+            Some(in_trash("/trash/a.txt")),
         );
 
         assert_eq!(session.tossed, vec![file("a.txt")]);
@@ -249,7 +259,7 @@ mod tests {
                 decision: Decision::Toss,
                 file_index: 0,
                 file: file("a.txt"),
-                trashed_to: Some("/trash/a.txt".into()),
+                trashed_to: Some(in_trash("/trash/a.txt")),
             }]
         );
     }
@@ -262,7 +272,7 @@ mod tests {
             Decision::Toss,
             1,
             file("b.txt"),
-            Some("/trash/b.txt".into()),
+            Some(in_trash("/trash/b.txt")),
         );
         keep(&mut session);
 
@@ -288,13 +298,13 @@ mod tests {
     }
 
     #[test]
-    fn undo_reverses_a_toss_bookkeeping_without_restoring_the_file() {
+    fn undo_reverses_the_bookkeeping_of_a_toss() {
         let mut session = started(&["a.txt"]);
         session.record(
             Decision::Toss,
             0,
             file("a.txt"),
-            Some("/trash/a.txt".into()),
+            Some(in_trash("/trash/a.txt")),
         );
 
         session.undo();

@@ -25,6 +25,7 @@ objc2-app-kit = "0.3"
 objc2-quick-look-thumbnailing = "0.3"
 objc2-core-graphics = "0.3"
 block2 = "0.6"
+libc = "0.2"
 
 # macOS moves files to the Trash itself, through NSFileManager.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
