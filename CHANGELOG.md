@@ -12,12 +12,36 @@ Downloads for every release are on the
 
 ### Changed
 
+- **The file gets the room.** One slim bar above, one below with Toss and Keep on either
+  side of the file's name, and everything between for the file. Larger text, stronger
+  contrast, in light and in dark.
 - **Undoing a toss brings the file back** from the Trash to where it was. It never
   replaces a file that has taken its name since, and says why when it can't.
+- Text files are set in a monospaced face at a comfortable size, with a visible scroll
+  bar. They are read up to 256 KB, and say so when there is more.
+- The next file's preview is loaded while you look at this one.
+- Tossing no longer goes through the Finder, so macOS doesn't ask for permission to
+  control it. The Finder's own "Put Back" may not be offered for a tossed file.
+- The notice of a new version sits where it doesn't cover the file.
+
+### Added
+
+- Standard Mac menus, with shortcuts: `Cmd+O` to open a folder, `Cmd+Shift+O` for the
+  first screen, `Cmd+,` for Settings, `Cmd+W`, `Cmd+M`.
+- The whole app works from the keyboard: `Tab` reaches every button, `Space` presses the
+  one it is on, and Settings keeps the keyboard until you close it.
+- Closing the window and reopening it from the Dock finds your place again.
+- Names and roles for assistive technology, and the Reduce Motion setting is followed.
 
 ### Fixed
 
-- A setting that can't be read no longer resets the other one.
+- A setting that can't be read no longer resets the other one, and settings are written
+  in one go, so a crash can't leave half a file.
+- The confirmation acts on the file it named, even if the one on screen has changed, and
+  a slow move to the Trash can't count against another folder.
+- A damaged picture shows the "no preview" screen instead of an empty one.
+- A white page on the light background has an outline, and the last line of a text is no
+  longer sliced by the bottom of the window.
 - The README and the website no longer mention a swipe gesture the app doesn't have.
 
 ## [2.0.0] - 2026-09-10
