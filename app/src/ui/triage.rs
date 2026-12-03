@@ -326,6 +326,12 @@ fn render_page(page: &TextPage, cx: &App) -> impl IntoElement {
                 .relative()
                 .flex_1()
                 .min_h_0()
+                // Here and not on the list, which doesn't hand its text style
+                // down to what it draws.
+                .font_family(reading_font(cx))
+                .text_size(px(14.))
+                .line_height(LINE_HEIGHT)
+                .text_color(color(p.text))
                 .child(
                     list(page.list.clone(), move |index, _, _| {
                         div()
@@ -335,11 +341,7 @@ fn render_page(page: &TextPage, cx: &App) -> impl IntoElement {
                             .into_any_element()
                     })
                     .size_full()
-                    .py(px(18.))
-                    .font_family(reading_font(cx))
-                    .text_size(px(14.))
-                    .line_height(LINE_HEIGHT)
-                    .text_color(color(p.text)),
+                    .py(px(18.)),
                 )
                 .child(canvas(move |_, _, _| laid_out.guess_heights(), |_, _, _, _| {}).absolute())
                 .child(
