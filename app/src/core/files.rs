@@ -1,5 +1,5 @@
 //! Everything QuickToss knows about the files on disk: which ones it will show
-//! you, how it describes them, and how it gets rid of them.
+//! you, and how it describes them.
 //!
 //! This is the Rust port of the old `electron/file-types.ts` and
 //! `electron/file-operations.ts`. Those two lived in the main process and were
@@ -140,13 +140,6 @@ pub fn scan_folder(folder: &Path) -> Result<Vec<FileItem>> {
     });
 
     Ok(files)
-}
-
-/// Move a file to the system Trash. Never a permanent delete — recovering a
-/// mistake is a matter of opening the Trash, which is what makes the whole
-/// swipe-fast premise safe.
-pub fn move_to_trash(path: &Path) -> Result<()> {
-    trash::delete(path).with_context(|| format!("moving {} to trash", path.display()))
 }
 
 const SIZE_UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];

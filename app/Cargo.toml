@@ -14,7 +14,6 @@ gpui-kit = "0.6"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-trash = "5"
 ureq = { version = "3", features = ["json"] }
 dirs = "6"
 chrono = "0.4"
@@ -26,6 +25,10 @@ objc2-app-kit = "0.3"
 objc2-quick-look-thumbnailing = "0.3"
 objc2-core-graphics = "0.3"
 block2 = "0.6"
+
+# macOS moves files to the Trash itself, through NSFileManager.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+trash = "5"
 
 # Debug info dominates target/ for a dependency tree this size (GPUI pulls in
 # wgpu, naga and a pile of tree-sitter grammars). Dropping it for dependencies

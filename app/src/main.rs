@@ -5,10 +5,8 @@
 
 mod app;
 mod core;
-mod preview;
-mod sound;
+mod platform;
 mod ui;
-mod update;
 
 use gpui_kit::component::{Root, Theme};
 use gpui_kit::*;

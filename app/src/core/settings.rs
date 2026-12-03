@@ -69,7 +69,16 @@ pub fn save(path: &Path, settings: &Settings) -> Result<()> {
     }
 
     let json = serde_json::to_string_pretty(settings)?;
-    fs::write(path, json).with_context(|| format!("writing settings to {}", path.display()))
+
+    // Written beside it and renamed over it, so a crash or a full disk leaves
+    // the old settings rather than half of the new ones.
+    let staged = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(&staged, json)
+        .and_then(|()| fs::rename(&staged, path))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&staged);
+        })
+        .with_context(|| format!("writing settings to {}", path.display()))
 }
 
 #[cfg(test)]
@@ -152,6 +161,34 @@ mod tests {
 
         assert!(settings.sound_effects);
         assert!(!settings.confirm_toss);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_old_settings_and_no_litter() {
+        let path = temp_file("atomic");
+        // A directory where the file should be: the final rename can't succeed.
+        fs::create_dir_all(path.join("occupied")).unwrap();
+
+        assert!(save(&path, &Settings::default()).is_err());
+
+        assert!(path.join("occupied").exists());
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn saving_over_existing_settings_leaves_one_file() {
+        let path = temp_file("overwrite");
+        save(&path, &Settings::default()).unwrap();
+        let quiet = Settings {
+            sound_effects: false,
+            ..Settings::default()
+        };
+        save(&path, &quiet).unwrap();
+
+        assert_eq!(load(&path), quiet);
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

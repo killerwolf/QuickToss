@@ -6,6 +6,8 @@
 //! state machine only calls `record` once the file has actually moved, so a failed
 //! trash operation can never be recorded as if it had succeeded.
 
+use std::path::PathBuf;
+
 use crate::core::files::FileItem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +23,10 @@ pub struct DecisionRecord {
     pub decision: Decision,
     pub file_index: usize,
     pub file: FileItem,
+    /// Where a tossed file went, when the Trash said. Undo doesn't use it yet:
+    /// it is what putting the file back would start from.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub trashed_to: Option<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -29,12 +35,12 @@ pub struct Session {
     pub current_index: usize,
     pub tossed: Vec<FileItem>,
     pub kept: Vec<FileItem>,
-    pub folder_path: Option<std::path::PathBuf>,
+    pub folder_path: Option<PathBuf>,
     pub undo_stack: Vec<DecisionRecord>,
 }
 
 impl Session {
-    pub fn start(&mut self, files: Vec<FileItem>, folder_path: std::path::PathBuf) {
+    pub fn start(&mut self, files: Vec<FileItem>, folder_path: PathBuf) {
         *self = Session {
             files,
             folder_path: Some(folder_path),
@@ -74,7 +80,13 @@ impl Session {
     /// because the work is awaited first: by the time it finishes, what the
     /// decision was made about is the authority, not wherever the session
     /// happens to be pointing.
-    pub fn record(&mut self, decision: Decision, file_index: usize, file: FileItem) {
+    pub fn record(
+        &mut self,
+        decision: Decision,
+        file_index: usize,
+        file: FileItem,
+        trashed_to: Option<PathBuf>,
+    ) {
         let bucket = match decision {
             Decision::Toss => &mut self.tossed,
             Decision::Keep => &mut self.kept,
@@ -84,6 +96,7 @@ impl Session {
             decision,
             file_index,
             file,
+            trashed_to,
         });
         self.current_index = file_index + 1;
     }
@@ -112,7 +125,6 @@ impl Session {
 mod tests {
     use super::*;
     use crate::core::files::FileKind;
-    use std::path::PathBuf;
     use std::time::SystemTime;
 
     fn file(name: &str) -> FileItem {
@@ -137,7 +149,7 @@ mod tests {
 
     fn keep(session: &mut Session) {
         let file = session.current().cloned().expect("a file to keep");
-        session.record(Decision::Keep, session.current_index, file);
+        session.record(Decision::Keep, session.current_index, file, None);
     }
 
     #[test]
@@ -193,6 +205,7 @@ mod tests {
                 decision: Decision::Keep,
                 file_index: 0,
                 file: file("a.txt"),
+                trashed_to: None,
             }]
         );
     }
@@ -201,7 +214,12 @@ mod tests {
     fn recording_a_toss_commits_and_advances() {
         let mut session = started(&["a.txt", "b.txt"]);
 
-        session.record(Decision::Toss, 0, file("a.txt"));
+        session.record(
+            Decision::Toss,
+            0,
+            file("a.txt"),
+            Some("/trash/a.txt".into()),
+        );
 
         assert_eq!(session.tossed, vec![file("a.txt")]);
         assert_eq!(session.current_index, 1);
@@ -211,6 +229,7 @@ mod tests {
                 decision: Decision::Toss,
                 file_index: 0,
                 file: file("a.txt"),
+                trashed_to: Some("/trash/a.txt".into()),
             }]
         );
     }
@@ -219,7 +238,12 @@ mod tests {
     fn undo_walks_back_through_mixed_decisions_in_order() {
         let mut session = started(&["a.txt", "b.txt", "c.txt"]);
         keep(&mut session);
-        session.record(Decision::Toss, 1, file("b.txt"));
+        session.record(
+            Decision::Toss,
+            1,
+            file("b.txt"),
+            Some("/trash/b.txt".into()),
+        );
         keep(&mut session);
 
         assert_eq!(session.undo().unwrap().file, file("c.txt"));
@@ -246,7 +270,12 @@ mod tests {
     #[test]
     fn undo_reverses_a_toss_bookkeeping_without_restoring_the_file() {
         let mut session = started(&["a.txt"]);
-        session.record(Decision::Toss, 0, file("a.txt"));
+        session.record(
+            Decision::Toss,
+            0,
+            file("a.txt"),
+            Some("/trash/a.txt".into()),
+        );
 
         session.undo();
 

@@ -20,7 +20,7 @@ use crate::app::{
 use crate::core::files::{format_size, FileKind};
 use crate::core::session::Decision;
 use crate::core::state::{Banner, Event, Screen, Tone};
-use crate::update::UpdateStatus;
+use crate::platform::update::UpdateStatus;
 
 impl Render for QuickToss {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

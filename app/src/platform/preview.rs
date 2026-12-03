@@ -14,11 +14,12 @@
 
 use crate::core::files::{is_text_extension, FileItem, FileKind};
 use anyhow::Result;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
-/// Text previews are for glancing at, not for reading a 2GB log end to end.
-/// The Electron build read the whole file into the renderer; this cap keeps a
-/// runaway file from stalling the one decision you were trying to make.
+/// Text previews are for deciding, not for reading a 2GB log end to end: this
+/// is all of it that is ever read from disk.
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 
 /// The longest edge, in points, we ask Quick Look to render. Generous enough
@@ -77,17 +78,42 @@ pub fn load(file: &FileItem) -> Preview {
 }
 
 fn read_text(path: &Path) -> Result<(String, bool)> {
-    let bytes = std::fs::read(path)?;
-    let truncated = bytes.len() > MAX_TEXT_BYTES;
-    let slice = if truncated {
-        &bytes[..MAX_TEXT_BYTES]
-    } else {
-        &bytes[..]
-    };
+    // One byte over the cap is enough to know there is more. The rest of the
+    // file is never read.
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_TEXT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
 
-    // from_utf8_lossy rather than a hard error: a log file with one stray byte
-    // in it is still worth showing.
-    Ok((String::from_utf8_lossy(slice).into_owned(), truncated))
+    let truncated = bytes.len() > MAX_TEXT_BYTES;
+    if truncated {
+        bytes.truncate(whole_characters(&bytes[..MAX_TEXT_BYTES]));
+    }
+
+    // Lossy rather than a hard error: a log file with one stray byte in it is
+    // still worth showing.
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), truncated))
+}
+
+/// How much of the slice to keep so that the cut doesn't fall inside a
+/// character. Bytes that were never UTF-8 are left for the lossy decode.
+fn whole_characters(bytes: &[u8]) -> usize {
+    let start = bytes.len().saturating_sub(3);
+    for index in (start..bytes.len()).rev() {
+        let width = match bytes[index] {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            0x80..=0xBF => continue,
+            _ => return bytes.len(),
+        };
+        return if index + width > bytes.len() {
+            index
+        } else {
+            bytes.len()
+        };
+    }
+    bytes.len()
 }
 
 #[cfg(target_os = "macos")]
@@ -263,6 +289,43 @@ mod tests {
             }
             _ => panic!("expected a text preview"),
         }
+    }
+
+    #[test]
+    fn the_cut_never_splits_a_character() {
+        for (last, kept) in [("\u{e9}", 0), ("\u{20ac}", 0), ("\u{1f600}", 0)] {
+            let whole = last.as_bytes();
+            for cut in 1..whole.len() {
+                assert_eq!(whole_characters(&whole[..cut]), kept, "{last} cut at {cut}");
+            }
+            assert_eq!(whole_characters(whole), whole.len());
+        }
+        assert_eq!(whole_characters(b"plain"), 5);
+        assert_eq!(whole_characters(&[0xFF, 0x80, 0x80]), 3);
+
+        let path = scratch("split").join("accents.txt");
+        fs::write(&path, format!("x{}", "\u{e9}".repeat(MAX_TEXT_BYTES))).unwrap();
+        let (body, truncated) = read_text(&path).unwrap();
+        assert!(truncated);
+        assert!(!body.contains('\u{fffd}'));
+        assert_eq!(body.len(), MAX_TEXT_BYTES - 1);
+    }
+
+    #[test]
+    fn a_file_exactly_at_the_cap_is_not_called_truncated() {
+        let path = scratch("cap").join("exact.log");
+        fs::write(&path, "x".repeat(MAX_TEXT_BYTES)).unwrap();
+        let (body, truncated) = read_text(&path).unwrap();
+        assert!(!truncated);
+        assert_eq!(body.len(), MAX_TEXT_BYTES);
+    }
+
+    #[test]
+    fn a_stray_byte_still_shows_the_rest() {
+        let path = scratch("stray").join("odd.log");
+        fs::write(&path, b"before \xff after").unwrap();
+        let (body, _) = read_text(&path).unwrap();
+        assert_eq!(body, "before \u{fffd} after");
     }
 
     #[test]

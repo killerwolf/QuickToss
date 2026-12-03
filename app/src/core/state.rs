@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use super::error::TrashError;
 use super::files::FileItem;
 use super::session::{Decision, Session};
 use super::settings::Settings;
@@ -88,7 +89,7 @@ pub enum Event {
     FlashDone(Ticket),
     Trashed {
         ticket: Ticket,
-        result: Result<(), String>,
+        result: Result<Option<PathBuf>, TrashError>,
     },
     Undo,
     ToggleDetails,
@@ -352,7 +353,7 @@ impl State {
             return vec![];
         };
         match in_flight.decision {
-            Decision::Keep => self.record(),
+            Decision::Keep => self.record(None),
             Decision::Toss => {
                 in_flight.phase = Phase::Trashing;
                 vec![Effect::MoveToTrash {
@@ -363,12 +364,16 @@ impl State {
         }
     }
 
-    fn trashed(&mut self, ticket: Ticket, result: Result<(), String>) -> Vec<Effect> {
+    fn trashed(
+        &mut self,
+        ticket: Ticket,
+        result: Result<Option<PathBuf>, TrashError>,
+    ) -> Vec<Effect> {
         if !self.is_in(ticket, Phase::Trashing) {
             return vec![];
         }
-        if result.is_ok() {
-            return self.record();
+        if let Ok(trashed_to) = result {
+            return self.record(trashed_to);
         }
 
         // Nothing is recorded: the session only learns about a toss that
@@ -385,11 +390,11 @@ impl State {
     }
 
     /// The decision in flight happened: count it and move on.
-    fn record(&mut self) -> Vec<Effect> {
+    fn record(&mut self, trashed_to: Option<PathBuf>) -> Vec<Effect> {
         self.flash = None;
         if let Some(done) = self.in_flight.take() {
             self.session
-                .record(done.decision, done.file_index, done.file);
+                .record(done.decision, done.file_index, done.file, trashed_to);
         }
         if self.session.is_complete() {
             self.screen = Screen::Complete;
@@ -446,6 +451,8 @@ impl State {
 mod tests {
     use super::*;
     use crate::core::files::FileKind;
+    use crate::platform::trash::Trash;
+    use std::path::Path;
     use std::time::SystemTime;
 
     fn file(name: &str) -> FileItem {
@@ -520,7 +527,7 @@ mod tests {
         let ticket = toss_started(state);
         state.update(Event::Trashed {
             ticket,
-            result: Ok(()),
+            result: Ok(None),
         })
     }
 
@@ -694,7 +701,7 @@ mod tests {
 
         state.update(Event::Trashed {
             ticket,
-            result: Ok(()),
+            result: Ok(None),
         });
 
         assert!(!state.busy());
@@ -708,7 +715,7 @@ mod tests {
         let ticket = toss_started(&mut state);
         state.update(Event::Trashed {
             ticket,
-            result: Err("locked".into()),
+            result: Err(TrashError::NotPermitted),
         });
 
         assert_eq!(
@@ -828,7 +835,7 @@ mod tests {
 
         state.update(Event::Trashed {
             ticket,
-            result: Ok(()),
+            result: Ok(None),
         });
         assert_eq!(current(&state), "b.txt");
         assert_eq!(state.session.tossed.len(), 1);
@@ -840,7 +847,7 @@ mod tests {
         let first = toss_started(&mut state);
         let result = Event::Trashed {
             ticket: first,
-            result: Ok(()),
+            result: Ok(None),
         };
         state.update(result.clone());
         let second = toss_started(&mut state);
@@ -866,7 +873,7 @@ mod tests {
 
         state.update(Event::Trashed {
             ticket,
-            result: Ok(()),
+            result: Ok(None),
         });
 
         assert!(state.session.tossed.is_empty());
@@ -983,5 +990,80 @@ mod tests {
 
         state.update(Event::BannerExpired(second));
         assert!(state.banner.is_none());
+    }
+
+    #[test]
+    fn a_toss_remembers_where_the_file_went() {
+        let mut state = viewing(quiet(), &["a.txt"]);
+        let ticket = toss_started(&mut state);
+        state.update(Event::Trashed {
+            ticket,
+            result: Ok(Some("/trash/a.txt".into())),
+        });
+        assert_eq!(
+            state.session.undo_stack[0].trashed_to,
+            Some("/trash/a.txt".into())
+        );
+    }
+
+    // ---- the whole machine, against a fake Trash --------------------------
+
+    /// Carries out every effect at once, the way the app does over time.
+    fn run(state: &mut State, event: Event, trash: &FakeTrash) {
+        let mut queue = state.update(event);
+        while let Some(effect) = queue.pop() {
+            let next = match effect {
+                Effect::AskToConfirm { ticket, .. } => Event::ConfirmAnswered {
+                    ticket,
+                    accepted: true,
+                },
+                Effect::StartFlash(ticket) => Event::FlashDone(ticket),
+                Effect::MoveToTrash { ticket, path } => Event::Trashed {
+                    ticket,
+                    result: trash.discard(&path),
+                },
+                _ => continue,
+            };
+            queue.extend(state.update(next));
+        }
+    }
+
+    struct FakeTrash {
+        refuses: &'static str,
+        took: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Trash for FakeTrash {
+        fn discard(&self, path: &Path) -> Result<Option<PathBuf>, TrashError> {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name == self.refuses {
+                return Err(TrashError::NotPermitted);
+            }
+            self.took.lock().unwrap().push(name.clone());
+            Ok(Some(Path::new("/trash").join(name)))
+        }
+    }
+
+    #[test]
+    fn a_whole_folder_goes_where_it_was_told() {
+        let trash = FakeTrash {
+            refuses: "c.txt",
+            took: Default::default(),
+        };
+        let mut state = viewing(Settings::default(), &["a.txt", "b.txt", "c.txt", "d.txt"]);
+
+        for decision in [Decision::Toss, Decision::Keep, Decision::Toss] {
+            run(&mut state, Event::Decide(decision), &trash);
+        }
+        // The Trash refused this one, so it is still in front.
+        assert_eq!(current(&state), "c.txt");
+
+        run(&mut state, Event::Decide(Decision::Keep), &trash);
+        run(&mut state, Event::Decide(Decision::Toss), &trash);
+
+        assert_eq!(state.screen, Screen::Complete);
+        assert_eq!(*trash.took.lock().unwrap(), vec!["a.txt", "d.txt"]);
+        assert_eq!(state.session.tossed.len(), 2);
+        assert_eq!(state.session.kept.len(), 2);
     }
 }

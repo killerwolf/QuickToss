@@ -14,9 +14,10 @@ use crate::core::files::{self, FileItem};
 use crate::core::session::Decision;
 use crate::core::settings;
 use crate::core::state::{Effect, Event, State};
-use crate::preview::{self, Preview};
-use crate::sound::Sounds;
-use crate::update::{self, UpdateStatus};
+use crate::platform::preview::{self, Preview};
+use crate::platform::sound::Sounds;
+use crate::platform::trash::{SystemTrash, Trash};
+use crate::platform::update::{self, UpdateStatus};
 
 actions!(
     quicktoss,
@@ -61,6 +62,7 @@ pub struct QuickToss {
     pub state: State,
     pub settings_path: Option<PathBuf>,
     pub sounds: Sounds,
+    pub trash: Arc<dyn Trash>,
     pub focus_handle: FocusHandle,
 
     /// Which file the preview belongs to, so a result arriving late for a file
@@ -83,6 +85,7 @@ impl QuickToss {
             state: State::new(settings),
             settings_path,
             sounds: Sounds::load(),
+            trash: Arc::new(SystemTrash),
             focus_handle: cx.focus_handle(),
             preview_for: None,
             preview: PreviewState::Loading,
@@ -173,12 +176,15 @@ impl QuickToss {
                 .detach();
             }
             Effect::MoveToTrash { ticket, path } => {
+                let trash = self.trash.clone();
                 cx.spawn(async move |this, cx| {
                     let result = cx
                         .background_spawn(async move {
-                            files::move_to_trash(&path).map_err(|error| {
-                                eprintln!("Could not move {} to trash: {error}", path.display());
-                                error.to_string()
+                            trash.discard(&path).inspect_err(|error| {
+                                eprintln!(
+                                    "Could not move {} to the Trash: {error}",
+                                    path.display()
+                                );
                             })
                         })
                         .await;
