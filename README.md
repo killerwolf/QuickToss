@@ -41,8 +41,8 @@ QuickToss checks for new versions on launch and shows a notice when one is avail
 
 1. Click **Select Folder to Organize** and pick a folder.
 2. For each file, decide:
-   - **Toss** — swipe left, press `←` or `Backspace`, or click the red button. The file goes to the Trash.
-   - **Keep** — swipe right, press `→` or `Space`, or click the green button. The file is left alone.
+   - **Toss** — press `←` or `Backspace`, or click the red button. The file goes to the Trash.
+   - **Keep** — press `→` or `Space`, or click the green button. The file is left alone.
 3. When you reach the end, you get a summary of what you cleared.
 
 ### Keyboard shortcuts
