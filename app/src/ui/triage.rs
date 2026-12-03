@@ -20,6 +20,11 @@ const NARROW: Pixels = px(800.);
 /// Wider than this and the eye loses its place going back to the next line.
 const PAGE: Pixels = px(900.);
 
+/// Above the first line and below the last.
+const PAGE_PADDING: Pixels = px(18.);
+
+const PICTURE_RADIUS: Pixels = px(8.);
+
 impl QuickToss {
     pub(super) fn render_triage(
         &mut self,
@@ -121,13 +126,19 @@ impl QuickToss {
                 .id(SharedString::from(format!("picture-{:?}", image.id)))
                 .max_w_full()
                 .max_h_full()
-                .rounded(px(8.))
+                .rounded(PICTURE_RADIUS)
                 .into_any_element(),
 
             Some(Content::Text(page)) => render_page(page, cx).into_any_element(),
 
             Some(Content::Unavailable) => self.render_no_preview(cx).into_any_element(),
         };
+
+        let outline = match content {
+            Some(Content::Picture(image)) => Some(render_outline(image.clone(), cx)),
+            _ => None,
+        };
+        let padding = px(if narrow { 14. } else { 20. });
 
         div()
             .relative()
@@ -136,8 +147,9 @@ impl QuickToss {
             .flex()
             .items_center()
             .justify_center()
-            .p(px(if narrow { 14. } else { 20. }))
+            .p(padding)
             .child(body)
+            .children(outline.map(|outline| outline.absolute().inset(padding)))
             .children(
                 self.state
                     .flash
@@ -309,6 +321,7 @@ fn render_page(page: &TextPage, cx: &App) -> impl IntoElement {
     let p = palette(cx);
     let pieces = page.pieces.clone();
     let laid_out = page.clone();
+    let scrolled = page.list.clone();
 
     v_flex()
         .id("page")
@@ -341,7 +354,27 @@ fn render_page(page: &TextPage, cx: &App) -> impl IntoElement {
                             .into_any_element()
                     })
                     .size_full()
-                    .py(px(18.)),
+                    .py(PAGE_PADDING),
+                )
+                // Over the part of a line the bottom edge would slice through.
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, _| {
+                            let scroll = scrolled.logical_scroll_top().offset_in_item;
+                            let cut = cut_line(bounds.size.height, scroll);
+                            let mut strip = bounds;
+                            strip.origin.y = bounds.bottom() - cut;
+                            strip.size.height = cut;
+                            window.paint_quad(fill(strip, color(p.pane)));
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    // Short of the page's rounded corners.
+                    .left(px(8.))
+                    .right(px(8.)),
                 )
                 .child(canvas(move |_, _, _| laid_out.guess_heights(), |_, _, _, _| {}).absolute())
                 .child(
@@ -375,6 +408,45 @@ fn render_page(page: &TextPage, cx: &App) -> impl IntoElement {
         })
 }
 
+/// A line around a picture. A white page and the ground behind it are nearly
+/// the same white: without it, the page has no sides. Not a border on the
+/// element, which is as wide as the room it has rather than as the picture.
+fn render_outline(image: std::sync::Arc<RenderImage>, cx: &App) -> Canvas<()> {
+    let edge = color(palette(cx).edge);
+    canvas(
+        |_, _, _| (),
+        move |room, _, window, _| {
+            let around = fitted(room, image.size(0).map(|side| px(side.0 as f32)));
+            window.paint_quad(quad(
+                around,
+                Corners::all(PICTURE_RADIUS).clamp_radii_for_quad_size(around.size),
+                transparent_black(),
+                px(1.),
+                edge,
+                BorderStyle::default(),
+            ));
+        },
+    )
+}
+
+/// Where a picture this size is drawn: in the middle of the room it has, never
+/// larger than it is.
+fn fitted(room: Bounds<Pixels>, picture: Size<Pixels>) -> Bounds<Pixels> {
+    let scale = (room.size.width / picture.width)
+        .min(room.size.height / picture.height)
+        .min(1.);
+    let size = picture.map(|side| side * scale);
+    Bounds::centered_at(room.center(), size)
+}
+
+/// How much of a text pane this tall is less than a whole line, at its bottom,
+/// when the line at its top is scrolled by `scroll`.
+fn cut_line(height: Pixels, scroll: Pixels) -> Pixels {
+    px((height - PAGE_PADDING + scroll)
+        .as_f32()
+        .rem_euclid(LINE_HEIGHT.as_f32()))
+}
+
 /// A folder's name, or where it is when it has none, as the top of a disk.
 fn folder_name(path: &std::path::Path) -> String {
     match path.file_name() {
@@ -402,9 +474,38 @@ fn format_modified(modified: &std::time::SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     // By name: gpui's glob brings a `test` macro that would shadow Rust's.
-    use super::{folder_name, format_modified, kind_label};
+    use super::{cut_line, fitted, folder_name, format_modified, kind_label};
     use crate::core::files::FileKind;
+    use gpui_kit::{bounds, point, px, size};
     use std::path::Path;
+
+    #[test]
+    fn the_sliced_line_is_measured_whatever_the_height_and_the_scroll() {
+        let cut = |height: f32, scroll: f32| cut_line(px(height), px(scroll));
+        // 18 above, then ten whole lines, and what is left over.
+        assert_eq!(cut(18. + 220., 0.), px(0.));
+        assert_eq!(cut(18. + 227., 0.), px(7.));
+        // Scrolling moves the lines up, and more of the last one shows.
+        assert_eq!(cut(18. + 227., 5.), px(12.));
+        assert_eq!(cut(18. + 227., 22. * 3.), px(7.));
+        // Scrolled to the end, only the space below the last line is covered.
+        assert_eq!(cut(18. + 227. + 11., 0.), px(18.));
+    }
+
+    #[test]
+    fn the_outline_goes_where_the_picture_does() {
+        let room = bounds(point(px(20.), px(50.)), size(px(1000.), px(600.)));
+        // Too tall: as high as the room, and in the middle of it.
+        assert_eq!(
+            fitted(room, size(px(800.), px(1200.))),
+            bounds(point(px(320.), px(50.)), size(px(400.), px(600.)))
+        );
+        // Smaller than the room: its own size.
+        assert_eq!(
+            fitted(room, size(px(100.), px(40.))),
+            bounds(point(px(470.), px(330.)), size(px(100.), px(40.)))
+        );
+    }
 
     #[test]
     fn dates_read_like_the_old_build() {
