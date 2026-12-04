@@ -115,7 +115,7 @@
         box-shadow: 0 22px 50px rgba(20, 22, 28, 0.18);
         overflow: hidden; background: var(--bg); display: block;
       }
-      .shot img { display: block; width: 100%; height: auto; }
+      .shot img, .shot video { display: block; width: 100%; height: auto; }
       @media (prefers-color-scheme: dark) {
         .shot { box-shadow: 0 22px 50px rgba(0, 0, 0, 0.5); }
       }
@@ -279,11 +279,11 @@
           one file at a time, <strong>left to toss, right to keep</strong>.
         </p>
         <div class="shot">
-          <img
-            src="screenshot.png"
-            alt="QuickToss on the first of eight files: a landscape picture fills the window, with a red Toss button and a green Keep button below it, on either side of the file's name."
-            width="2200" height="1520"
-          />
+          <video autoplay muted loop playsinline preload="metadata" poster="demo-poster.jpg" width="1280" height="800"
+            aria-label="Demo: QuickToss opens the Downloads folder and goes through thirty files (pictures, PDFs, a CSV, Word documents, GIFs), tossing some and keeping others, undoing one decision, then shows the All done screen.">
+            <source src="demo.webm" type="video/webm" />
+            <source src="demo.mp4" type="video/mp4" />
+          </video>
         </div>
       </div>
     </header>

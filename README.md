@@ -10,7 +10,7 @@ Clean out a cluttered folder the way you'd swipe through a dating app: one file 
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/killerwolf/QuickToss/main/.github/assets/screenshot.png" width="820" alt="QuickToss on the first of eight files: a landscape picture fills the window, with a red Toss button and a green Keep button below it, on either side of the file's name, size and date.">
+  <img src="https://raw.githubusercontent.com/killerwolf/QuickToss/main/.github/assets/demo.gif" width="820" alt="Demo: QuickToss opens the Downloads folder and goes through thirty files, tossing some and keeping others, then shows the All done screen.">
 </p>
 
 Point QuickToss at a folder — `Downloads` is the usual suspect — and it shows you each file with a preview so you can decide in a second. Tossed files go to the system Trash, and undo brings them back, so there's nothing to be nervous about.
