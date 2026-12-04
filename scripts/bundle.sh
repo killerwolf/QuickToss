@@ -45,8 +45,12 @@ if [ ${#TARGETS[@]} -lt 2 ]; then
   # artifacts land in the default directory: passing an explicit target that
   # equals the host triple gives cargo a second, complete copy of the
   # dependency tree for no benefit, and this one is several gigabytes.
-  echo "  note: x86_64-apple-darwin is not installed, so this build is not universal." >&2
-  echo "        rustup target add x86_64-apple-darwin  # to ship both" >&2
+  MISSING=()
+  for target in aarch64-apple-darwin x86_64-apple-darwin; do
+    grep -qx "$target" <<< "$INSTALLED" || MISSING+=("$target")
+  done
+  echo "  note: ${MISSING[*]} is not installed, so this build is not universal." >&2
+  echo "        rustup target add ${MISSING[*]}  # to ship both" >&2
 
   log "Building for this Mac"
   (cd "$CRATE" && cargo build --release)
