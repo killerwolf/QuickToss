@@ -18,7 +18,7 @@ shipping a browser engine and moves the file handling into Rust gets them,
 Tauri included. They are listed first because they are the point.
 
 **The download stops being the biggest thing about the app.** 110 MB of DMG
-becomes about 6 MB, and a 341 MB installed bundle becomes 13 MB. There is
+becomes about 12 MB (one file for both Apple Silicon and Intel), and a 341 MB installed bundle becomes 28 MB. There is
 also no second copy of a browser engine on disk per Electron app installed.
 
 **Previews get better, not just cheaper.** Instead of five JS libraries, one
@@ -59,7 +59,7 @@ arriving.
 
 **Video no longer plays.** GPUI has no video element, and the one third-party
 player needs GStreamer installed system-wide, which is not something a
-13 MB app should demand of anyone. Video files now show the poster frame
+28 MB app should demand of anyone. Video files now show the poster frame
 Quick Look produces, plus `O` to open them in QuickTime. For deciding whether
 to keep a screen recording this is close to sufficient, but it is a real
 regression and the honest name for it is one. The `videoAutoplay` setting it

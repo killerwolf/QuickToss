@@ -19,7 +19,7 @@ Point QuickToss at a folder — `Downloads` is the usual suspect — and it show
 
 Grab the latest version from the [releases page](https://github.com/killerwolf/QuickToss/releases/latest). What changed in each one is in [CHANGELOG.md](CHANGELOG.md).
 
-QuickToss ships for **macOS 12 and later** as a single universal download — `QuickToss-<version>-universal.dmg` — that runs natively on both Apple Silicon and Intel. It's about 6 MB.
+QuickToss ships for **macOS 12 and later** as a single universal download — `QuickToss-<version>-universal.dmg` — that runs natively on both Apple Silicon and Intel. It's about 12 MB.
 
 ### First launch: "QuickToss.app is damaged"
 
