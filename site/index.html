@@ -257,6 +257,11 @@
       .table-scroll { -webkit-overflow-scrolling: touch; }
       .shot { margin-bottom: -60px; }
       @media (max-width: 560px) { .shot { margin-bottom: -40px; } .downloads { padding-top: 70px; } }
+      @media (max-width: 560px) {
+        .copy { flex-wrap: wrap; }
+        .copy code { white-space: normal; word-break: break-all; flex-basis: 100%; }
+        th, td { padding: 10px 10px; }
+      }
       .hero h1 br { display: none; }
       @media (min-width: 640px) { .hero h1 br { display: inline; } }
     </style>
